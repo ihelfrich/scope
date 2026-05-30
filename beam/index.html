@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Beam — send a file straight to another device, no server</title>
+<meta name="description" content="Beam connects two browsers directly and sends files peer-to-peer. No upload, no account, no server in the middle. The bytes go from your device to theirs.">
+<link rel="stylesheet" href="../css/style.css">
+</head>
+<body>
+<nav class="suite">
+  <a class="home" href="../index.html">◇ Scope</a>
+  <a class="on" href="index.html">Beam</a>
+  <a href="../convert/index.html">Convert</a>
+  <a href="../clean/index.html">Clean</a>
+  <a href="../depth/index.html">Depth</a>
+</nav>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">◇</span>
+    <div>
+      <h1>Beam</h1>
+      <p class="tag">A file goes straight from your device to theirs. No server.</p>
+    </div>
+  </div>
+</header>
+
+<main>
+  <!-- role choice -->
+  <section id="roleScreen">
+    <div class="hero">
+      <h2>Two devices, one direct line.</h2>
+      <p>Beam opens an encrypted connection between this browser and one other, anywhere. You trade one short code each (paste it into a text, read it over the phone), and after that files and messages travel directly between the two machines. Nothing is uploaded, because there is nothing in the middle to upload to.</p>
+    </div>
+    <div class="roles">
+      <div class="rolecard" id="pickSend">
+        <div class="ico">↗</div>
+        <h3>Start a beam</h3>
+        <p>You have a file to send. You'll get an invite code to hand to the other person.</p>
+      </div>
+      <div class="rolecard" id="pickRecv">
+        <div class="ico">↘</div>
+        <h3>Join a beam</h3>
+        <p>Someone sent you an invite code. Paste it and you'll get a reply to send back.</p>
+      </div>
+    </div>
+    <p class="note">Works between any two devices with a modern browser. About one connection in ten fails on strict corporate or carrier networks (no relay fallback, on purpose, so no server ever touches your data). If a beam won't connect, try a different network.</p>
+  </section>
+
+  <!-- sender's signaling -->
+  <section id="sendFlow" class="hidden">
+    <div class="flow">
+      <div class="step">
+        <span class="n">1</span><h4>Send this invite to the other person</h4>
+        <div class="code-row">
+          <textarea id="offerOut" readonly placeholder="Generating…"></textarea>
+          <button class="small" id="copyOffer">Copy</button>
+        </div>
+        <p class="note">Any channel works: a text, an email, a chat message. It only lets them start a connection to you; it is not a key to your files.</p>
+      </div>
+      <div class="step">
+        <span class="n">2</span><h4>Paste the reply they send back</h4>
+        <div class="code-row">
+          <textarea id="answerIn" placeholder="Paste their reply code here…"></textarea>
+          <button class="small" id="connectAnswer">Connect</button>
+        </div>
+      </div>
+    </div>
+    <button class="ghost small" id="cancelSend">← back</button>
+  </section>
+
+  <!-- receiver's signaling -->
+  <section id="recvFlow" class="hidden">
+    <div class="flow">
+      <div class="step">
+        <span class="n">1</span><h4>Paste the invite you were given</h4>
+        <div class="code-row">
+          <textarea id="offerIn" placeholder="Paste their invite code here…"></textarea>
+          <button class="small" id="makeAnswer">Generate reply</button>
+        </div>
+      </div>
+      <div class="step">
+        <span class="n">2</span><h4>Send this reply back to them</h4>
+        <div class="code-row">
+          <textarea id="answerOut" readonly placeholder="Appears after you paste an invite…"></textarea>
+          <button class="small" id="copyAnswer">Copy</button>
+        </div>
+        <p class="note">Once they paste this on their side, the connection opens and the panel below goes live.</p>
+      </div>
+    </div>
+    <button class="ghost small" id="cancelRecv">← back</button>
+  </section>
+
+  <!-- live transfer panel -->
+  <section id="live" class="hidden">
+    <div class="statusbox">
+      <span class="dot" id="dot"></span>
+      <span id="statusText">Not connected</span>
+    </div>
+
+    <label class="field" for="pass">Optional passphrase (both sides must type the same words)</label>
+    <input type="password" id="pass" placeholder="Leave blank to rely on the built-in encryption">
+    <p class="note">The connection is already encrypted end to end. A passphrase adds a second lock that even the browser's transport can't read through. If you set one, the other side must set the identical phrase or the file won't open.</p>
+
+    <div class="dropzone" id="drop">
+      <input type="file" id="file" multiple>
+      <div class="drop-inner">
+        <div class="logo" style="font-size:1.6rem">⇪</div>
+        <p><strong>Drop files here</strong> or click to choose</p>
+        <p class="note">Either side can send. Files go directly to the other device.</p>
+      </div>
+    </div>
+
+    <ul class="xfers" id="xfers"></ul>
+
+    <div class="chat">
+      <div class="log" id="chatLog"></div>
+      <div class="row">
+        <input type="text" id="chatInput" placeholder="Message…">
+        <button class="small" id="chatSend">Send</button>
+      </div>
+    </div>
+
+    <button class="ghost small" id="hangup" style="margin-top:1rem">End beam</button>
+  </section>
+</main>
+
+<footer class="foot">
+  <span>Beam · part of the Scope suite · nothing you send touches a server</span>
+  <a href="../index.html">← all tools</a>
+</footer>
+
+<script src="beam.js"></script>
+<script src="ui.js"></script>
+</body>
+</html>

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Beam transport self-test</title>
+<link rel="stylesheet" href="../css/style.css">
+</head>
+<body>
+<main>
+  <h2>Beam transport self-test</h2>
+  <p class="muted">Wires two peers inside this one page and checks a transferred buffer comes back byte-identical. No second tab, no copy-paste.</p>
+  <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin:1rem 0">
+    <button id="plain">Run plain (256 KB)</button>
+    <button id="big">Run large (4 MB)</button>
+    <button id="crypto">Run with passphrase</button>
+  </div>
+  <pre id="out" style="background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:1rem;white-space:pre-wrap;font-family:var(--mono);font-size:.82rem"></pre>
+</main>
+<script src="beam.js"></script>
+<script>
+  const out = document.getElementById("out");
+  const log = (m) => { out.textContent += m + "\n"; };
+  async function run(label, opts) {
+    log(`\n▶ ${label} …`);
+    const t0 = performance.now();
+    try {
+      const r = await beamSelfTest(opts);
+      const ms = Math.round(performance.now() - t0);
+      log(`${r.ok ? "✓ PASS" : "✗ FAIL"} — sent ${r.sent} B, received ${r.received} B${r.passphrase ? ", AES-GCM" : ""} — ${ms} ms`);
+    } catch (e) { log("✗ ERROR — " + e.message); }
+  }
+  document.getElementById("plain").onclick = () => run("plain 256 KB", { bytes: 262144 });
+  document.getElementById("big").onclick = () => run("large 4 MB", { bytes: 4 * 1024 * 1024 });
+  document.getElementById("crypto").onclick = () => run("passphrase 256 KB", { bytes: 262144, passphrase: "correct horse battery staple" });
+</script>
+</body>
+</html>
