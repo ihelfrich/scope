@@ -76,7 +76,12 @@ function xferEnded(id) {
     if (elapsed > 0 && meta.size) showMeter("avg " + fmtRate(meta.size / elapsed), "");
   }
   activeXfers.delete(id);
-  if (activeXfers.size === 0) { releaseWake(); hideMeterSoon(); }
+  if (window.BeamBG) BeamBG.pulse(); // a flash as the file lands
+  if (activeXfers.size === 0) {
+    releaseWake(); hideMeterSoon();
+    // settle the beam back to the connected idle glow
+    if (window.BeamBG) BeamBG.setIntensity(peer && peer.dc && peer.dc.readyState === "open" ? 0.12 : 0);
+  }
 }
 
 window.addEventListener("beforeunload", (e) => {
@@ -120,6 +125,7 @@ function newPeer() {
     show($("#live"));
     setStatus("Connected — direct line open", "on");
     applyPassphrase();
+    if (window.BeamBG) BeamBG.setIntensity(0.12); // a calm idle glow while connected
   });
   peer.addEventListener("state", (e) => {
     const s = e.detail;
@@ -128,7 +134,7 @@ function newPeer() {
     else if (s === "disconnected") setStatus("Disconnected", "off");
     else if (s === "closed") setStatus("Beam ended", "off");
   });
-  peer.addEventListener("close", () => { setStatus("Beam ended", "off"); releaseWake(); });
+  peer.addEventListener("close", () => { setStatus("Beam ended", "off"); releaseWake(); if (window.BeamBG) BeamBG.setIntensity(0); });
   peer.addEventListener("error", (e) => addChat("⚠ " + e.detail, "sys"));
 
   // two real endpoints (no fabricated hops) — stashed for the map layer later
@@ -163,6 +169,8 @@ function newPeer() {
     const done = d.dir === "send" ? d.sent : d.received;
     const remain = (d.size && done < d.size) ? (d.size - done) / d.bytesPerSec : 0;
     showMeter(fmtRate(d.bytesPerSec), fmtEta(remain));
+    // feed the background: 20 MB/s reads as a full beam, with a connected floor
+    if (window.BeamBG) BeamBG.setIntensity(Math.max(0.18, Math.min(1, d.bytesPerSec / (20 * 1048576))));
   });
 
   peer.addEventListener("chat", (e) => addChat(e.detail.text, "them"));
