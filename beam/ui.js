@@ -81,6 +81,7 @@ function xferEnded(id) {
     releaseWake(); hideMeterSoon();
     // settle the beam back to the connected idle glow
     if (window.BeamBG) BeamBG.setIntensity(peer && peer.dc && peer.dc.readyState === "open" ? 0.12 : 0);
+    if (window.BeamMap) BeamMap.setFlow(null, 0); // back to the idle keep-alive pulse
   }
 }
 
@@ -126,6 +127,7 @@ function newPeer() {
     setStatus("Connected — direct line open", "on");
     applyPassphrase();
     if (window.BeamBG) BeamBG.setIntensity(0.12); // a calm idle glow while connected
+    if (window.BeamMap) BeamMap.setConnected(true);
   });
   peer.addEventListener("state", (e) => {
     const s = e.detail;
@@ -134,11 +136,14 @@ function newPeer() {
     else if (s === "disconnected") setStatus("Disconnected", "off");
     else if (s === "closed") setStatus("Beam ended", "off");
   });
-  peer.addEventListener("close", () => { setStatus("Beam ended", "off"); releaseWake(); if (window.BeamBG) BeamBG.setIntensity(0); });
+  peer.addEventListener("close", () => { setStatus("Beam ended", "off"); releaseWake(); if (window.BeamBG) BeamBG.setIntensity(0); if (window.BeamMap) BeamMap.setConnected(false); });
   peer.addEventListener("error", (e) => addChat("⚠ " + e.detail, "sys"));
 
-  // two real endpoints (no fabricated hops) — stashed for the map layer later
-  peer.addEventListener("endpoints", (e) => { peer._endpoints = e.detail; });
+  // two real endpoints (no fabricated hops) — label the link diagram
+  peer.addEventListener("endpoints", (e) => {
+    peer._endpoints = e.detail;
+    if (window.BeamMap) BeamMap.setEndpoints(e.detail);
+  });
 
   // outgoing: create the row the instant a file is queued, so the user sees it
   // before the first byte (large files spend a beat hashing/opening on disk)
@@ -171,6 +176,8 @@ function newPeer() {
     showMeter(fmtRate(d.bytesPerSec), fmtEta(remain));
     // feed the background: 20 MB/s reads as a full beam, with a connected floor
     if (window.BeamBG) BeamBG.setIntensity(Math.max(0.18, Math.min(1, d.bytesPerSec / (20 * 1048576))));
+    // feed the link diagram: packets flow in the real direction at real speed
+    if (window.BeamMap) BeamMap.setFlow(d.dir, d.bytesPerSec);
   });
 
   peer.addEventListener("chat", (e) => addChat(e.detail.text, "them"));
@@ -406,10 +413,14 @@ window.addEventListener("drop", (ev) => {
   for (const f of ev.dataTransfer.files) sendOne(f);
 });
 
+/* ---------- mount the link diagram once ---------- */
+if (window.BeamMap && $("#beamMap")) BeamMap.mount($("#beamMap"));
+
 /* ---------- hangup ---------- */
 $("#hangup").addEventListener("click", () => {
   if (peer) peer.close();
   releaseWake();
+  if (window.BeamMap) BeamMap.setConnected(false);
   hide($("#live"));
   goto("role");
 });

@@ -99,6 +99,11 @@
       <span class="meter hidden" id="meter"><b id="meterRate">—</b><span id="meterEta"></span></span>
     </div>
 
+    <div class="linkwrap">
+      <div id="beamMap"></div>
+      <p class="note linkcap">A direct line. There is no server between these two points — this is the whole route, not a trace through the internet's hops (a browser can't see those, and Beam has no relay in the middle by design).</p>
+    </div>
+
     <label class="field" for="pass">Optional passphrase (both sides must type the same words)</label>
     <input type="password" id="pass" placeholder="Leave blank to rely on the built-in encryption">
     <p class="note">The connection is already encrypted end to end. A passphrase adds a second lock that even the browser's transport can't read through. If you set one, the other side must set the identical phrase or the file won't open.</p>
@@ -137,6 +142,7 @@
 </footer>
 
 <script src="beam-bg.js"></script>
+<script src="beam-map.js"></script>
 <script src="beam.js"></script>
 <script src="ui.js"></script>
 </body>
