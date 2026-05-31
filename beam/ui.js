@@ -18,12 +18,91 @@ function goto(name) {
 
 let peer = null;
 const xferRows = new Map(); // id -> { el, fill, label }
+const xferMeta = new Map(); // id -> { size, startT, name }
+const activeXfers = new Set(); // ids still moving — drives wake lock + unload guard
+let wakeLock = null;
 
 function fmtBytes(n) {
   if (n < 1024) return n + " B";
   if (n < 1048576) return (n / 1024).toFixed(0) + " KB";
   if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
   return (n / 1073741824).toFixed(2) + " GB";
+}
+function fmtRate(bps) {
+  if (!isFinite(bps) || bps <= 0) return "—";
+  return fmtBytes(bps) + "/s";
+}
+function fmtEta(sec) {
+  if (!isFinite(sec) || sec < 0) return "";
+  if (sec < 1) return "almost done";
+  if (sec < 60) return Math.ceil(sec) + "s left";
+  const m = Math.floor(sec / 60), s = Math.round(sec % 60);
+  return m + "m " + (s < 10 ? "0" : "") + s + "s left";
+}
+
+/* ---- speed meter (with overall-average fallback) ----
+ * Fast transfers can finish inside one rate-sampling window and emit no "rate"
+ * event at all. So we also keep each transfer's start time and, on completion,
+ * flash the honest average (bytes / elapsed) before the meter fades. */
+const meter = () => $("#meter");
+function showMeter(rateText, etaText) {
+  const m = meter();
+  $("#meterRate").textContent = rateText;
+  $("#meterEta").textContent = etaText ? " · " + etaText : "";
+  m.classList.remove("hidden");
+}
+function hideMeterSoon() {
+  setTimeout(() => { if (activeXfers.size === 0) meter().classList.add("hidden"); }, 2500);
+}
+
+/* ---- keep the screen + connection awake while bytes are moving ---- */
+async function acquireWake() {
+  if (wakeLock || !("wakeLock" in navigator)) return;
+  try { wakeLock = await navigator.wakeLock.request("screen"); }
+  catch (_) { wakeLock = null; }
+}
+function releaseWake() {
+  if (wakeLock) { try { wakeLock.release(); } catch (_) {} wakeLock = null; }
+}
+function xferStarted(id, size, name) {
+  xferMeta.set(id, { size, startT: performance.now(), name });
+  activeXfers.add(id);
+  acquireWake();
+}
+function xferEnded(id) {
+  const meta = xferMeta.get(id);
+  if (meta) {
+    const elapsed = (performance.now() - meta.startT) / 1000;
+    if (elapsed > 0 && meta.size) showMeter("avg " + fmtRate(meta.size / elapsed), "");
+  }
+  activeXfers.delete(id);
+  if (activeXfers.size === 0) { releaseWake(); hideMeterSoon(); }
+}
+
+window.addEventListener("beforeunload", (e) => {
+  if (activeXfers.size > 0) { e.preventDefault(); e.returnValue = ""; return ""; }
+});
+// re-grab the wake lock if the tab was hidden and comes back mid-transfer
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && activeXfers.size > 0) acquireWake();
+});
+
+/* ---- a soft, short completion chime (no asset, pure WebAudio) ---- */
+let audioCtx = null;
+function chime() {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const t = audioCtx.currentTime;
+    [880, 1320].forEach((f, i) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = "sine"; o.frequency.value = f;
+      g.gain.setValueAtTime(0, t + i * 0.08);
+      g.gain.linearRampToValueAtTime(0.12, t + i * 0.08 + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.08 + 0.22);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(t + i * 0.08); o.stop(t + i * 0.08 + 0.24);
+    });
+  } catch (_) {}
 }
 
 function setStatus(text, cls) {
@@ -49,19 +128,41 @@ function newPeer() {
     else if (s === "disconnected") setStatus("Disconnected", "off");
     else if (s === "closed") setStatus("Beam ended", "off");
   });
-  peer.addEventListener("close", () => setStatus("Beam ended", "off"));
+  peer.addEventListener("close", () => { setStatus("Beam ended", "off"); releaseWake(); });
   peer.addEventListener("error", (e) => addChat("⚠ " + e.detail, "sys"));
 
-  // outgoing progress
+  // two real endpoints (no fabricated hops) — stashed for the map layer later
+  peer.addEventListener("endpoints", (e) => { peer._endpoints = e.detail; });
+
+  // outgoing: create the row the instant a file is queued, so the user sees it
+  // before the first byte (large files spend a beat hashing/opening on disk)
+  peer.addEventListener("send-queued", (e) => {
+    updateRow(e.detail.id, e.detail.name, 0, e.detail.size, "Queued");
+    xferStarted(e.detail.id, e.detail.size, e.detail.name);
+  });
   peer.addEventListener("send-progress", (e) => updateRow(e.detail.id, e.detail.name, e.detail.sent, e.detail.size, "Sending"));
-  peer.addEventListener("send-done", (e) => completeRow(e.detail.id, "Sent"));
+  peer.addEventListener("send-done", (e) => { completeRow(e.detail.id, "Sent"); xferEnded(e.detail.id); chime(); });
 
   // incoming progress
-  peer.addEventListener("recv-start", (e) => updateRow(e.detail.id, e.detail.name, 0, e.detail.size, "Receiving"));
+  peer.addEventListener("recv-start", (e) => {
+    updateRow(e.detail.id, e.detail.name, 0, e.detail.size, e.detail.toDisk ? "Receiving → folder" : "Receiving");
+    xferStarted(e.detail.id, e.detail.size, e.detail.name);
+  });
   peer.addEventListener("recv-progress", (e) => updateRow(e.detail.id, e.detail.name, e.detail.received, e.detail.size, "Receiving"));
   peer.addEventListener("recv-done", (e) => {
     completeRow(e.detail.id, "Received");
-    offerDownload(e.detail);
+    if (e.detail.saved) markSaved(e.detail.id, e.detail.name);
+    else offerDownload(e.detail);
+    xferEnded(e.detail.id);
+    chime();
+  });
+
+  // live throughput + ETA for whichever transfer is moving
+  peer.addEventListener("rate", (e) => {
+    const d = e.detail;
+    const done = d.dir === "send" ? d.sent : d.received;
+    const remain = (d.size && done < d.size) ? (d.size - done) / d.bytesPerSec : 0;
+    showMeter(fmtRate(d.bytesPerSec), fmtEta(remain));
   });
 
   peer.addEventListener("chat", (e) => addChat(e.detail.text, "them"));
@@ -93,6 +194,8 @@ function completeRow(id, verb) {
 function offerDownload(d) {
   const row = xferRows.get(d.id);
   const url = URL.createObjectURL(d.blob);
+  // if it's an image, show a thumbnail on the row
+  if (row && d.blob.type.startsWith("image/")) addThumb(row, url);
   const a = document.createElement("a");
   a.href = url; a.download = d.name; a.textContent = "Save " + d.name;
   a.className = "savelink";
@@ -101,6 +204,20 @@ function offerDownload(d) {
   // auto-trigger; browsers may prompt
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+function markSaved(id, name) {
+  const row = xferRows.get(id);
+  if (!row) return;
+  const span = document.createElement("span");
+  span.className = "saved";
+  span.textContent = "✓ Saved to your folder";
+  row.el.appendChild(span);
+}
+function addThumb(row, url) {
+  if (row.el.querySelector(".thumb")) return;
+  const img = document.createElement("img");
+  img.className = "thumb"; img.src = url;
+  row.el.querySelector(".top").prepend(img);
 }
 
 /* ---- chat ---- */
@@ -128,6 +245,11 @@ $("#pickSend").addEventListener("click", async () => {
   try {
     const code = await peer.createOffer();
     $("#offerOut").value = code;
+    // copy it straight to the clipboard so the user can just paste and send
+    try {
+      await navigator.clipboard.writeText(code);
+      flashCopied("#copyOffer");
+    } catch (_) { /* clipboard needs a gesture on some browsers; the Copy button still works */ }
   } catch (e) {
     $("#offerOut").placeholder = "Could not start: " + e.message;
   }
@@ -167,13 +289,18 @@ $("#makeAnswer").addEventListener("click", async () => {
 });
 
 /* ---------- copy buttons ---------- */
+function flashCopied(btnSel) {
+  const b = $(btnSel);
+  b.textContent = "Copied";
+  setTimeout(() => (b.textContent = "Copy"), 1500);
+}
 function wireCopy(btnSel, taSel) {
   $(btnSel).addEventListener("click", async () => {
     const ta = $(taSel);
     if (!ta.value) return;
-    try { await navigator.clipboard.writeText(ta.value); $(btnSel).textContent = "Copied"; }
-    catch (_) { ta.select(); document.execCommand("copy"); $(btnSel).textContent = "Copied"; }
-    setTimeout(() => ($(btnSel).textContent = "Copy"), 1500);
+    try { await navigator.clipboard.writeText(ta.value); }
+    catch (_) { ta.select(); document.execCommand("copy"); }
+    flashCopied(btnSel);
   });
 }
 wireCopy("#copyOffer", "#offerOut");
@@ -196,7 +323,15 @@ $("#file").addEventListener("change", (ev) => {
 });
 function sendOne(file) {
   if (!peer || !peer.dc || peer.dc.readyState !== "open") { addChat("⚠ Not connected yet.", "sys"); return; }
-  peer.sendFile(file);
+  const id = peer.sendFile(file);
+  // outgoing image preview — attach once the queued row exists (next tick)
+  if (file.type.startsWith("image/")) {
+    const url = URL.createObjectURL(file);
+    setTimeout(() => {
+      const row = xferRows.get(id);
+      if (row) addThumb(row, url);
+    }, 0);
+  }
 }
 
 /* ---------- chat send ---------- */
@@ -210,9 +345,63 @@ function sendChat() {
 $("#chatSend").addEventListener("click", sendChat);
 $("#chatInput").addEventListener("keydown", (e) => { if (e.key === "Enter") sendChat(); });
 
+/* ---------- save incoming files straight to a folder ---------- */
+const canDisk = "showDirectoryPicker" in window;
+if (!canDisk) {
+  // Safari / Firefox: no File System Access API. Hide the option, keep the RAM note.
+  const btn = $("#toDisk");
+  if (btn) btn.classList.add("hidden");
+} else {
+  $("#toDisk").addEventListener("click", async () => {
+    try {
+      const handle = await window.showDirectoryPicker({ mode: "readwrite" });
+      if (peer) peer.setReceiveDirectory(handle);
+      $("#diskRow").classList.add("armed");
+      $("#toDisk").textContent = "Saving to “" + handle.name + "”";
+      $("#diskState").textContent = "Incoming files stream straight to that folder — no size ceiling.";
+    } catch (_) { /* user dismissed the picker */ }
+  });
+}
+
+/* ---------- paste a file or screenshot anywhere to send it ---------- */
+document.addEventListener("paste", (ev) => {
+  if (!peer || !peer.dc || peer.dc.readyState !== "open") return;
+  const items = ev.clipboardData && ev.clipboardData.items;
+  if (!items) return;
+  let sent = false;
+  for (const it of items) {
+    if (it.kind === "file") {
+      const f = it.getAsFile();
+      if (f) { sendOne(f); sent = true; }
+    }
+  }
+  if (sent) ev.preventDefault();
+});
+
+/* ---------- drag a file onto anywhere on the page ---------- */
+let dragDepth = 0;
+window.addEventListener("dragenter", (ev) => {
+  if (ev.dataTransfer && Array.from(ev.dataTransfer.types).includes("Files")) {
+    ev.preventDefault(); dragDepth++; document.body.classList.add("dragging");
+  }
+});
+window.addEventListener("dragover", (ev) => {
+  if (ev.dataTransfer && Array.from(ev.dataTransfer.types).includes("Files")) ev.preventDefault();
+});
+window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dragging"); } });
+window.addEventListener("drop", (ev) => {
+  dragDepth = 0; document.body.classList.remove("dragging");
+  if (!ev.dataTransfer || !ev.dataTransfer.files || !ev.dataTransfer.files.length) return;
+  // the dropzone has its own handler; only act when the drop landed elsewhere
+  if (ev.target.closest && ev.target.closest("#drop")) return;
+  ev.preventDefault();
+  for (const f of ev.dataTransfer.files) sendOne(f);
+});
+
 /* ---------- hangup ---------- */
 $("#hangup").addEventListener("click", () => {
   if (peer) peer.close();
+  releaseWake();
   hide($("#live"));
   goto("role");
 });

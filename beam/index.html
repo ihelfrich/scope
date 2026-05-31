@@ -96,6 +96,7 @@
     <div class="statusbox">
       <span class="dot" id="dot"></span>
       <span id="statusText">Not connected</span>
+      <span class="meter hidden" id="meter"><b id="meterRate">—</b><span id="meterEta"></span></span>
     </div>
 
     <label class="field" for="pass">Optional passphrase (both sides must type the same words)</label>
@@ -107,8 +108,13 @@
       <div class="drop-inner">
         <div class="logo" style="font-size:1.6rem">⇪</div>
         <p><strong>Drop files here</strong> or click to choose</p>
-        <p class="note">Either side can send. Files go directly to the other device.</p>
+        <p class="note">Either side can send. Drop anywhere on the page, or just paste (⌘/Ctrl-V) a file or screenshot.</p>
       </div>
+    </div>
+
+    <div class="diskrow" id="diskRow">
+      <button class="ghost small" id="toDisk">Save incoming files to a folder…</button>
+      <span class="note" id="diskState">Otherwise files are held in memory and offered as a download (fine up to a few hundred MB).</span>
     </div>
 
     <ul class="xfers" id="xfers"></ul>

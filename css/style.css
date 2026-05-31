@@ -79,7 +79,17 @@ label.field{display:block;font-size:.8rem;color:var(--muted);margin:.7rem 0 .25r
 .statusbox{display:flex;align-items:center;gap:.5rem;font-size:.85rem;margin-top:.6rem}
 .dot{width:.6rem;height:.6rem;border-radius:50%;background:var(--muted)}
 .dot.on{background:var(--good)} .dot.connecting{background:var(--warn)} .dot.off{background:var(--bad)}
+.meter{margin-left:auto;font-size:.8rem;color:var(--muted);font-family:var(--mono)}
+.meter b{color:var(--accent);font-weight:600}
+.meter span{margin-left:.5rem}
+.diskrow{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;margin-top:.7rem}
+.diskrow.armed button{border-color:var(--good);color:var(--good)}
+.xfer .thumb{width:34px;height:34px;border-radius:6px;object-fit:cover;float:left;margin-right:.6rem;border:1px solid var(--line)}
+.xfer .savelink{color:var(--accent)} .xfer .saved{color:var(--good);font-size:.82rem;margin-top:.3rem;display:inline-block}
 
+body.dragging::after{content:"Drop to beam";position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;
+  font-size:1.4rem;font-weight:600;color:var(--accent);background:rgba(14,17,22,.72);border:3px dashed var(--accent);
+  border-radius:var(--radius);pointer-events:none;backdrop-filter:blur(2px)}
 .dropzone{position:relative;border:2px dashed var(--line);border-radius:var(--radius);background:var(--panel);transition:.15s;cursor:pointer;margin-top:1rem}
 .dropzone.drag{border-color:var(--accent);background:var(--panel2)}
 .dropzone input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer}

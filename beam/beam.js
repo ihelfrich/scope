@@ -66,9 +66,14 @@ async function unpackCode(code) {
  * (ArrayBuffer). We tell them apart by type: strings are control, binary is a
  * chunk of whatever file the most recent "file-start" named. */
 
-const CHUNK = 16 * 1024;          // 16 KB payloads
-const HIGH_WATER = 4 * 1024 * 1024; // pause sending above 4 MB buffered
-const LOW_WATER = 1 * 1024 * 1024;  // resume below 1 MB
+const CHUNK = 16 * 1024;          // conservative default; raised on connect
+const HIGH_WATER = 8 * 1024 * 1024; // pause sending above 8 MB buffered
+const LOW_WATER = 2 * 1024 * 1024;  // resume below 2 MB
+
+// Keep a remote-supplied filename from escaping the chosen folder.
+function safeName(name) {
+  return (name || "beam-file").replace(/[\/\\]/g, "_").replace(/^\.+/, "_").slice(0, 200);
+}
 
 /* ---------- optional passphrase layer ----------
  * DTLS already encrypts the channel. A passphrase adds a second lock that even
@@ -118,6 +123,11 @@ class BeamPeer extends EventTarget {
     this.saltOut = null;       // our salt, sent with the first encrypted file
     this._incoming = null;     // file being received
     this._sendQueue = Promise.resolve();
+    this.chunkSize = CHUNK;    // negotiated up on connect (see _negotiateChunk)
+    this.recvDir = null;       // optional FileSystemDirectoryHandle for stream-to-disk
+    this.remoteIp = null;      // peer's public IP, learned from ICE (for the map)
+    this.localIp = null;       // our public IP (server-reflexive)
+    this.pc.onicecandidate = (e) => this._noteCandidate(e.candidate);
 
     this.pc.onconnectionstatechange = () =>
       this.emit("state", this.pc.connectionState);
@@ -149,10 +159,50 @@ class BeamPeer extends EventTarget {
   _wireChannel(dc) {
     this.dc = dc;
     dc.binaryType = "arraybuffer";
-    dc.onopen = () => this.emit("open");
+    dc.onopen = () => { this._negotiateChunk(); this._reportEndpoints(); this.emit("open"); };
     dc.onclose = () => this.emit("close");
     dc.onmessage = (e) => this._onMessage(e.data);
   }
+
+  /* The SCTP layer advertises a max message size once connected. 16 KB is the
+   * safe floor every browser accepts; modern ones allow 256 KB, which cuts the
+   * per-message overhead dramatically and is the single biggest speed lever on
+   * a fast link. We stay a hair under the cap to leave room for AES overhead. */
+  _negotiateChunk() {
+    const max = (this.pc.sctp && this.pc.sctp.maxMessageSize) || 65536;
+    const cap = max > 0 ? max : 262144;
+    this.chunkSize = Math.max(16384, Math.min(256 * 1024, cap - 64));
+  }
+
+  /* ICE candidates carry public IPs once a direct path is found. We grab the
+   * server-reflexive (srflx) address for ourselves and the peer's selected
+   * remote address, purely so the map can draw two real endpoints. No third
+   * party is contacted here; this is just reading what the connection exposes. */
+  _noteCandidate(cand) {
+    if (!cand || !cand.candidate) return;
+    const parts = cand.candidate.split(" ");
+    const typ = cand.candidate.indexOf("typ srflx") >= 0;
+    if (typ && parts[4] && !this.localIp) { this.localIp = parts[4]; }
+  }
+
+  async _reportEndpoints() {
+    try {
+      const stats = await this.pc.getStats();
+      let pairId = null, remote = null, local = null;
+      stats.forEach((r) => { if (r.type === "candidate-pair" && (r.state === "succeeded" || r.nominated)) pairId = r; });
+      if (pairId) {
+        stats.forEach((r) => {
+          if (r.id === pairId.remoteCandidateId) remote = r.address || r.ip;
+          if (r.id === pairId.localCandidateId) local = r.address || r.ip;
+        });
+      }
+      if (remote) this.remoteIp = remote;
+      if (local && !/\.local$/.test(local)) this.localIp = local;
+      this.emit("endpoints", { local: this.localIp, remote: this.remoteIp });
+    } catch (_) {}
+  }
+
+  setReceiveDirectory(handle) { this.recvDir = handle; }
 
   async createOffer() {
     this._wireChannel(this.pc.createDataChannel("beam", { ordered: true }));
@@ -191,12 +241,13 @@ class BeamPeer extends EventTarget {
    * Queued so two quick drops don't interleave on the wire. Backpressure via
    * bufferedAmount keeps us from blowing past the SCTP send buffer. */
   sendFile(file) {
-    this._sendQueue = this._sendQueue.then(() => this._sendFileNow(file));
-    return this._sendQueue;
+    const id = crypto.randomUUID();
+    this.emit("send-queued", { id, name: file.name, size: file.size });
+    this._sendQueue = this._sendQueue.then(() => this._sendFileNow(file, id));
+    return id;
   }
 
-  async _sendFileNow(file) {
-    const id = crypto.randomUUID();
+  async _sendFileNow(file, id) {
     let encrypt = null;
     let saltField = null;
     if (this.passphrase) {
@@ -214,18 +265,25 @@ class BeamPeer extends EventTarget {
     }));
 
     const reader = file.stream().getReader();
-    let sent = 0;
+    const CS = this.chunkSize;
+    let sent = 0, lastT = performance.now(), lastB = 0;
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       // value is a Uint8Array view; slice into wire-sized chunks.
-      for (let off = 0; off < value.length; off += CHUNK) {
-        let piece = value.subarray(off, off + CHUNK);
-        if (encrypt) piece = await aesEncrypt(encrypt, piece);
+      for (let off = 0; off < value.length; off += CS) {
+        const raw = value.subarray(off, off + CS);
+        let piece = raw;
+        if (encrypt) piece = await aesEncrypt(encrypt, raw);
         await this._waitForDrain();
         this.dc.send(piece);
-        sent += value.subarray(off, off + CHUNK).length;
+        sent += raw.length;
+        const now = performance.now();
         this.emit("send-progress", { id, name: file.name, sent, size: file.size });
+        if (now - lastT > 200) {
+          this.emit("rate", { id, dir: "send", bytesPerSec: (sent - lastB) / ((now - lastT) / 1000), sent, size: file.size });
+          lastT = now; lastB = sent;
+        }
       }
     }
     this._send(JSON.stringify({ k: "file-end", id }));
@@ -262,16 +320,30 @@ class BeamPeer extends EventTarget {
           if (!this.passphrase) { this.emit("error", "Sender used a passphrase; set the same one to receive."); }
           else { key = (await deriveKey(this.passphrase, m.salt)).key; }
         }
-        this._incoming = { ...m, key, parts: [], received: 0 };
-        this.emit("recv-start", { id: m.id, name: m.name, size: m.size });
+        // Pick a sink: stream straight to a chosen folder (handles files bigger
+        // than RAM), else fall back to buffering chunks for a Blob + download.
+        let sink = { type: "ram", parts: [] };
+        if (this.recvDir) {
+          try {
+            const fh = await this.recvDir.getFileHandle(safeName(m.name), { create: true });
+            sink = { type: "disk", ws: await fh.createWritable(), handle: fh };
+          } catch (_) { sink = { type: "ram", parts: [] }; }
+        }
+        this._incoming = { ...m, key, sink, received: 0, lastT: performance.now(), lastB: 0 };
+        this.emit("recv-start", { id: m.id, name: m.name, size: m.size, toDisk: sink.type === "disk" });
         return;
       }
       if (m.k === "file-end") {
         const inc = this._incoming;
         if (!inc) return;
-        const blob = new Blob(inc.parts, { type: inc.mime });
         this._incoming = null;
-        this.emit("recv-done", { id: inc.id, name: inc.name, size: inc.size, blob });
+        if (inc.sink.type === "disk") {
+          await inc.sink.ws.close();
+          this.emit("recv-done", { id: inc.id, name: inc.name, size: inc.size, saved: true });
+        } else {
+          const blob = new Blob(inc.sink.parts, { type: inc.mime });
+          this.emit("recv-done", { id: inc.id, name: inc.name, size: inc.size, blob });
+        }
         return;
       }
       return;
@@ -284,9 +356,15 @@ class BeamPeer extends EventTarget {
       try { bytes = await aesDecrypt(inc.key, bytes); }
       catch (_) { this.emit("error", "Could not decrypt a chunk — passphrases differ."); return; }
     }
-    inc.parts.push(bytes);
+    if (inc.sink.type === "disk") await inc.sink.ws.write(bytes);
+    else inc.sink.parts.push(bytes);
     inc.received += bytes.length;
     this.emit("recv-progress", { id: inc.id, name: inc.name, received: inc.received, size: inc.size });
+    const now = performance.now();
+    if (now - inc.lastT > 200) {
+      this.emit("rate", { id: inc.id, dir: "recv", bytesPerSec: (inc.received - inc.lastB) / ((now - inc.lastT) / 1000), received: inc.received, size: inc.size });
+      inc.lastT = now; inc.lastB = inc.received;
+    }
   }
 
   close() { try { this.dc && this.dc.close(); this.pc.close(); } catch (_) {} }
