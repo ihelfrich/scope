@@ -145,6 +145,12 @@ function newPeer() {
     if (window.BeamMap) BeamMap.setEndpoints(e.detail);
   });
 
+  // safety number — shown the instant the line opens, for an out-of-band check
+  peer.addEventListener("safety", (e) => {
+    $("#safetyCode").textContent = e.detail.code;
+    show($("#safetyRow"));
+  });
+
   // outgoing: create the row the instant a file is queued, so the user sees it
   // before the first byte (large files spend a beat hashing/opening on disk)
   peer.addEventListener("send-queued", (e) => {

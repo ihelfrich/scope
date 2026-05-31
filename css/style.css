@@ -110,6 +110,12 @@ body.dragging::after{content:"Drop to beam";position:fixed;inset:0;z-index:200;d
 .chat .row{display:flex;gap:.5rem;padding:.5rem;border-top:1px solid var(--line)}
 .chat .row input{flex:1;font-family:var(--sans)}
 
+.safety{display:flex;gap:.7rem;align-items:flex-start;margin-top:1rem;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:.8rem 1rem}
+.safety .shield{font-size:1.4rem;line-height:1.4}
+.safety-body{flex:1}
+.safety-code{font-family:var(--mono);font-size:1.45rem;font-weight:600;letter-spacing:.06em;color:var(--good)}
+.safety-note{margin-top:.3rem}
+
 .linkwrap{margin-top:1rem;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:.6rem .8rem}
 #beamMap{width:100%}
 #beamMap .beam-link{display:block;width:100%;height:150px}

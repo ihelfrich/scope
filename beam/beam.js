@@ -159,7 +159,7 @@ class BeamPeer extends EventTarget {
   _wireChannel(dc) {
     this.dc = dc;
     dc.binaryType = "arraybuffer";
-    dc.onopen = () => { this._negotiateChunk(); this._reportEndpoints(); this.emit("open"); };
+    dc.onopen = () => { this._negotiateChunk(); this._reportEndpoints(); this._computeSafety(); this.emit("open"); };
     dc.onclose = () => this.emit("close");
     dc.onmessage = (e) => this._onMessage(e.data);
   }
@@ -203,6 +203,38 @@ class BeamPeer extends EventTarget {
   }
 
   setReceiveDirectory(handle) { this.recvDir = handle; }
+
+  /* ----- safety number (man-in-the-middle check) -----
+   * The handshake codes travel over an untrusted channel (a text, an email).
+   * An attacker who could intercept and rewrite them might substitute their own
+   * DTLS fingerprint and relay in the middle. DTLS encryption alone can't catch
+   * that. So we derive a short code from BOTH certificate fingerprints (sorted,
+   * so each side computes the same value) and let the two humans compare it out
+   * of band — read it aloud, or glance at both screens. If the numbers match,
+   * the two devices hold each other's real keys and no one is in between. This
+   * is the same idea as Signal's safety numbers. */
+  _fingerprint(sdp) {
+    if (!sdp) return null;
+    const m = sdp.match(/a=fingerprint:sha-256 ([0-9A-Fa-f:]+)/);
+    return m ? m[1].toUpperCase() : null;
+  }
+  async _computeSafety() {
+    try {
+      const lf = this._fingerprint(this.pc.localDescription && this.pc.localDescription.sdp);
+      const rf = this._fingerprint(this.pc.remoteDescription && this.pc.remoteDescription.sdp);
+      if (!lf || !rf) return;
+      const pair = [lf, rf].sort().join("|");
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pair)));
+      // six groups of three decimal digits — unambiguous to read over a phone
+      const groups = [];
+      for (let i = 0; i < 6; i++) {
+        const v = ((digest[i * 2] << 8) | digest[i * 2 + 1]) % 1000;
+        groups.push(String(v).padStart(3, "0"));
+      }
+      this.safetyNumber = groups.join(" ");
+      this.emit("safety", { code: this.safetyNumber, local: lf, remote: rf });
+    } catch (_) {}
+  }
 
   async createOffer() {
     this._wireChannel(this.pc.createDataChannel("beam", { ordered: true }));
