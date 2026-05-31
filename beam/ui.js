@@ -260,6 +260,8 @@ $("#pickSend").addEventListener("click", async () => {
   try {
     const code = await peer.createOffer();
     $("#offerOut").value = code;
+    if (window.BeamQR) BeamQR.showInvite(code);     // a QR a phone can scan
+    maybeShowScanReply();                            // offer camera-scan for the reply
     // copy it straight to the clipboard so the user can just paste and send
     try {
       await navigator.clipboard.writeText(code);
@@ -297,6 +299,7 @@ $("#makeAnswer").addEventListener("click", async () => {
   try {
     const answer = await peer.acceptOffer(code);
     $("#answerOut").value = answer;
+    if (window.BeamQR) BeamQR.showReply(answer);    // a QR the other device can scan back
     setStatus("Reply ready — send it back, then wait", "connecting");
   } catch (e) {
     $("#answerOut").placeholder = "That invite code didn't work: " + e.message;
@@ -412,6 +415,41 @@ window.addEventListener("drop", (ev) => {
   ev.preventDefault();
   for (const f of ev.dataTransfer.files) sendOne(f);
 });
+
+/* ---------- QR: camera-scan the reply (sender side) ---------- */
+function maybeShowScanReply() {
+  const btn = $("#scanReply");
+  if (btn && window.BeamQR && BeamQR.canScan()) btn.classList.remove("hidden");
+}
+if ($("#scanReply")) {
+  $("#scanReply").addEventListener("click", async () => {
+    show($("#scanWrap"));
+    const ok = await BeamQR.scan($("#scanVideo"), async (code) => {
+      hide($("#scanWrap"));
+      $("#answerIn").value = code;
+      setStatus("Connecting…", "connecting");
+      try { await peer.acceptAnswer(code); }
+      catch (e) { setStatus("That reply didn't work: " + e.message, "off"); }
+    });
+    if (!ok) { hide($("#scanWrap")); addChat("⚠ Couldn't open the camera. Paste the reply instead.", "sys"); }
+  });
+}
+if ($("#scanCancel")) {
+  $("#scanCancel").addEventListener("click", () => { if (window.BeamQR) BeamQR.stopScan(); hide($("#scanWrap")); });
+}
+
+/* ---------- QR: arrived by scanning an invite? auto-join ---------- */
+(function handleDeepLink() {
+  if (!window.BeamQR) return;
+  const dl = BeamQR.deepLink();
+  if (!dl || dl.role !== "recv") return;
+  BeamQR.clearHash(); // don't leave the code sitting in the address bar
+  // jump straight into the receiver flow with the invite prefilled, then
+  // generate the reply so the user only has to show its QR back
+  $("#pickRecv").click();
+  $("#offerIn").value = dl.code;
+  setTimeout(() => $("#makeAnswer").click(), 50);
+})();
 
 /* ---------- mount the link diagram once ---------- */
 if (window.BeamMap && $("#beamMap")) BeamMap.mount($("#beamMap"));

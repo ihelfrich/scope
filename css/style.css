@@ -115,6 +115,12 @@ body.dragging::after{content:"Drop to beam";position:fixed;inset:0;z-index:200;d
 #beamMap .beam-link{display:block;width:100%;height:150px}
 .linkcap{margin:.2rem .2rem 0}
 
+.qr{margin-top:.7rem;width:180px;max-width:60%;background:#fff;border-radius:10px;padding:8px}
+.qr svg{display:block;width:100%;height:auto}
+.qrcap{margin-top:.4rem}
+.scanwrap{margin-top:.6rem;display:flex;flex-direction:column;gap:.5rem;align-items:flex-start}
+.scanwrap video{width:240px;max-width:100%;border-radius:10px;border:1px solid var(--line);background:#000}
+
 .note{font-size:.78rem;color:var(--muted);margin-top:.5rem}
 .foot{display:flex;justify-content:space-between;padding:.8rem 1.4rem;border-top:1px solid var(--line);font-size:.8rem;color:var(--muted);flex-wrap:wrap;gap:.5rem}
 .plain{padding-left:1.1rem} .plain li{margin:.4rem 0}

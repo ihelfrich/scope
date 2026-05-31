@@ -57,12 +57,19 @@
           <button class="small" id="copyOffer">Copy</button>
         </div>
         <p class="note">Any channel works: a text, an email, a chat message. It only lets them start a connection to you; it is not a key to your files.</p>
+        <div class="qr hidden" id="offerQR"></div>
+        <p class="note qrcap hidden" id="offerQRCap"></p>
       </div>
       <div class="step">
         <span class="n">2</span><h4>Paste the reply they send back</h4>
         <div class="code-row">
           <textarea id="answerIn" placeholder="Paste their reply code here…"></textarea>
           <button class="small" id="connectAnswer">Connect</button>
+        </div>
+        <button class="ghost small hidden" id="scanReply" style="margin-top:.5rem">Scan their reply with the camera</button>
+        <div class="scanwrap hidden" id="scanWrap">
+          <video id="scanVideo" muted playsinline></video>
+          <button class="ghost small" id="scanCancel">Stop camera</button>
         </div>
       </div>
     </div>
@@ -86,6 +93,8 @@
           <button class="small" id="copyAnswer">Copy</button>
         </div>
         <p class="note">Once they paste this on their side, the connection opens and the panel below goes live.</p>
+        <div class="qr hidden" id="answerQR"></div>
+        <p class="note qrcap hidden" id="answerQRCap"></p>
       </div>
     </div>
     <button class="ghost small" id="cancelRecv">← back</button>
@@ -143,6 +152,8 @@
 
 <script src="beam-bg.js"></script>
 <script src="beam-map.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script src="beam-qr.js"></script>
 <script src="beam.js"></script>
 <script src="ui.js"></script>
 </body>
