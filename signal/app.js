@@ -21,6 +21,9 @@
   const MAX_POINTS = 5200;
   const MAX_DELETED = 160;
   const PUBLISH_DELAY = 85;
+  const HEARTBEAT_MS = 10000;
+  const PRESENCE_STALE_MS = 45000;
+  const MEMORY_MAX = 40;
 
   const $ = (selector) => document.querySelector(selector);
   const enc = new TextEncoder();
@@ -28,15 +31,28 @@
 
   const els = {
     surface: $("#surface"),
+    timeGlow: $("#timeGlow"),
+    freshnessAura: $("#freshnessAura"),
+    nightShade: $("#nightShade"),
     canvas: $("#inkCanvas"),
+    companionCanvas: $("#companionCanvas"),
     theme: $("#themeColor"),
+    ambientPanel: $("#ambientPanel"),
+    protocolName: $("#protocolName"),
+    freshnessText: $("#freshnessText"),
+    partnerText: $("#partnerText"),
+    remoteTimeText: $("#remoteTimeText"),
     palette: $("#palette"),
     tray: $("#tray"),
     statusDot: $("#statusDot"),
     statusText: $("#statusText"),
     statusExtra: $("#statusExtra"),
     pulse: $("#pulse"),
+    seenRipple: $("#seenRipple"),
+    seenButton: $("#seenButton"),
     drawToggle: $("#drawToggle"),
+    motionToggle: $("#motionToggle"),
+    playButton: $("#playButton"),
     inkColor: $("#inkColor"),
     brushSize: $("#brushSize"),
     undoInk: $("#undoInk"),
@@ -44,6 +60,7 @@
     shareRoom: $("#shareRoom"),
     openSettings: $("#openSettings"),
     wakeToggle: $("#wakeToggle"),
+    shelfToggle: $("#shelfToggle"),
     settingsPanel: $("#settingsPanel"),
     settingsShade: $("#settingsShade"),
     closeSettings: $("#closeSettings"),
@@ -54,24 +71,32 @@
     wakeState: $("#wakeState"),
     wakeHelp: $("#wakeHelp"),
     legendEditor: $("#legendEditor"),
+    clearMemory: $("#clearMemory"),
+    memoryList: $("#memoryList"),
     newRoom: $("#newRoom")
   };
 
   let ctx = null;
+  let companionCtx = null;
   let roomSecret = "";
   let roomId = "";
-  let topic = "";
+  let stateTopic = "";
+  let eventTopic = "";
   let aesKey = null;
   let bus = null;
   let connectedRelays = 0;
   let pendingLocal = false;
   let publishTimer = 0;
   let trayTimer = 0;
+  let ambientTimer = 0;
+  let heartbeatTimer = 0;
   let wakeLock = null;
   let wakeRetryTimer = 0;
   let wakeWanted = localStorage.getItem("scope-signal:wake") !== "off";
+  let shelfMode = localStorage.getItem("scope-signal:shelf") === "on";
   let currentStroke = null;
   let mode = localStorage.getItem("scope-signal:mode") || "color";
+  let motionInk = localStorage.getItem("scope-signal:motion") === "on";
   let inkColor = validHex(localStorage.getItem("scope-signal:ink")) || "#ffffff";
   let brushSize = clampInt(localStorage.getItem("scope-signal:brush"), 2, 22, 8);
   const deviceId = getOrCreateDeviceId();
@@ -87,6 +112,12 @@
     origin: ""
   };
   let legend = DEFAULT_LEGEND.slice();
+  let memory = [];
+  let animationFrame = 0;
+  let companionEnergy = 0.35;
+  let companionMood = "calm";
+  const remotePresence = new Map();
+  const seenEvents = new Set();
 
   class SignalBus extends EventTarget {
     constructor() {
@@ -125,7 +156,7 @@
       this.clients.push({ broker, client });
 
       client.on("connect", () => {
-        client.subscribe(topic, { qos: 0 }, (err) => {
+        client.subscribe([stateTopic, eventTopic], { qos: 0 }, (err) => {
           if (err) {
             this.connected.delete(broker.name);
             this.lastErrors.set(broker.name, err.message || "subscribe failed");
@@ -137,9 +168,10 @@
         });
       });
       client.on("message", (msgTopic, payload) => {
-        if (msgTopic !== topic) return;
-        this.dispatchEvent(new CustomEvent("message", {
-          detail: { broker: broker.name, payload: payload.toString() }
+        const kind = msgTopic === stateTopic ? "state" : msgTopic === eventTopic ? "event" : "";
+        if (!kind) return;
+        this.dispatchEvent(new CustomEvent(kind, {
+          detail: { broker: broker.name, payload: payload.toString(), topic: msgTopic }
         }));
       });
       client.on("close", () => {
@@ -167,12 +199,24 @@
       }));
     }
 
-    publish(payload) {
+    publishState(payload) {
       let sent = 0;
       this.clients.forEach(({ client }) => {
         if (!client || !client.connected) return;
         try {
-          client.publish(topic, payload, { qos: 0, retain: true });
+          client.publish(stateTopic, payload, { qos: 0, retain: true });
+          sent += 1;
+        } catch (_) {}
+      });
+      return sent;
+    }
+
+    publishEvent(payload) {
+      let sent = 0;
+      this.clients.forEach(({ client }) => {
+        if (!client || !client.connected) return;
+        try {
+          client.publish(eventTopic, payload, { qos: 0, retain: false });
           sent += 1;
         } catch (_) {}
       });
@@ -198,31 +242,41 @@
     const roomHash = await sha256("scope-signal-room:" + roomSecret);
     const keyHash = await sha256("scope-signal-key:" + roomSecret);
     roomId = bytesToHex(roomHash).slice(0, 32);
-    topic = "scope-signal/v1/" + roomId + "/state";
+    stateTopic = "scope-signal/v1/" + roomId + "/state";
+    eventTopic = "scope-signal/v1/" + roomId + "/event";
     aesKey = await crypto.subtle.importKey("raw", keyHash, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
 
     legend = loadLegend();
+    memory = loadMemory();
     state = loadCachedState() || state;
     state = normalizeState(state);
 
     ctx = els.canvas.getContext("2d", { alpha: true });
+    companionCtx = els.companionCanvas.getContext("2d", { alpha: true });
     els.inkColor.value = inkColor;
     els.brushSize.value = String(brushSize);
     els.roomLink.value = roomUrl();
 
     bindUi();
     setMode(mode);
+    setMotionInk(motionInk);
+    setShelfMode(shelfMode);
     resizeCanvas();
     applyVisualState(false);
     renderLegend();
     renderLegendEditor();
+    renderMemory();
+    updateAmbientUi();
     setStatus("Connecting", "partial", roomId.slice(0, 8));
     bumpTray();
 
     bus = new SignalBus();
     bus.addEventListener("status", onBusStatus);
-    bus.addEventListener("message", onBusMessage);
+    bus.addEventListener("state", onBusStateMessage);
+    bus.addEventListener("event", onBusEventMessage);
     bus.start();
+    startAmbientTimers();
+    startVisualLoop();
 
     updateWakeUi("checking", "Checking screen lock");
     requestWakeLock();
@@ -234,9 +288,21 @@
       connectedRelays: () => connectedRelays,
       relays: () => bus ? Array.from(bus.connected) : [],
       wake: () => ({ wanted: wakeWanted, active: Boolean(wakeLock), supported: wakeSupported() }),
+      presence: () => Array.from(remotePresence.values()).map((item) => ({ ...item })),
+      memory: () => structuredCloneSafe(memory),
       setColor: (color) => {
         setBackground(color);
         return structuredCloneSafe(state);
+      },
+      seen: () => sendSeenPulse(),
+      play: () => sendPlayPulse(),
+      shelf: (on) => {
+        setShelfMode(Boolean(on));
+        return shelfMode;
+      },
+      motion: (on) => {
+        setMotionInk(Boolean(on));
+        return motionInk;
       },
       drawStroke: (points, color) => {
         const stroke = makeStroke(color || inkColor, brushSize);
@@ -260,12 +326,14 @@
       if (bus) bus.reconnectNow();
       if (pendingLocal) schedulePublish(true);
       requestWakeLock();
+      publishHeartbeat();
     });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
         requestWakeLock();
         if (bus) bus.reconnectNow();
         if (pendingLocal) schedulePublish(true);
+        publishHeartbeat();
       } else {
         updateWakeUi(wakeWanted && wakeLock ? "active" : "waiting", "Hidden");
       }
@@ -281,6 +349,9 @@
     els.canvas.addEventListener("click", () => bumpTray());
 
     els.drawToggle.addEventListener("click", () => setMode(mode === "draw" ? "color" : "draw"));
+    els.motionToggle.addEventListener("click", () => setMotionInk(!motionInk));
+    els.playButton.addEventListener("click", sendPlayPulse);
+    els.seenButton.addEventListener("click", sendSeenPulse);
     els.inkColor.addEventListener("input", () => {
       inkColor = els.inkColor.value;
       localStorage.setItem("scope-signal:ink", inkColor);
@@ -296,11 +367,17 @@
     els.shareRoom.addEventListener("click", copyRoomLink);
     els.wakeToggle.addEventListener("click", ensureWakeLock);
     els.wakeSettingsButton.addEventListener("click", ensureWakeLock);
+    els.shelfToggle.addEventListener("click", () => setShelfMode(!shelfMode));
     els.openSettings.addEventListener("click", openSettings);
     els.closeSettings.addEventListener("click", closeSettings);
     els.doneSettings.addEventListener("click", closeSettings);
     els.settingsShade.addEventListener("click", closeSettings);
     els.copyRoomLink.addEventListener("click", copyRoomLink);
+    els.clearMemory.addEventListener("click", () => {
+      memory = [];
+      saveMemory();
+      renderMemory();
+    });
     els.newRoom.addEventListener("click", () => {
       const url = new URL(location.href);
       url.hash = "room=" + encodeURIComponent(randomSecret());
@@ -309,10 +386,12 @@
     });
   }
 
-  async function onBusMessage(event) {
+  async function onBusStateMessage(event) {
     try {
       const incoming = normalizeState(await decryptState(event.detail.payload));
       const before = stateFingerprint(state);
+      const beforeBg = state.bg;
+      const beforeStrokeCount = state.strokes.length;
       const merged = mergeStates(state, incoming);
       const after = stateFingerprint(merged);
       if (before === after) return;
@@ -322,6 +401,12 @@
       state = merged;
       saveCachedState();
       applyVisualState(remoteOrigin);
+      if (remoteOrigin && incoming.bg && incoming.bg !== beforeBg) {
+        recordMemory("color", incoming.bg, "them");
+      }
+      if (remoteOrigin && incoming.strokes && incoming.strokes.length > beforeStrokeCount) {
+        recordMemory("ink", state.bg, "them");
+      }
 
       if (shouldRepublishMerge) {
         touchState();
@@ -329,6 +414,42 @@
       }
     } catch (err) {
       console.warn("Dropped unreadable signal message", err);
+    }
+  }
+
+  async function onBusEventMessage(event) {
+    try {
+      const message = await decryptEvent(event.detail.payload);
+      if (!message || message.origin === deviceId || seenEvents.has(message.id)) return;
+      rememberEvent(message.id);
+      if (message.type === "presence") {
+        remotePresence.set(message.origin, {
+          origin: message.origin,
+          at: Number(message.at) || Date.now(),
+          receivedAt: Date.now(),
+          wake: Boolean(message.wake),
+          shelf: Boolean(message.shelf),
+          tz: String(message.tz || ""),
+          offset: Number(message.offset) || 0,
+          hour: clampInt(message.hour, 0, 23, 12),
+          minute: clampInt(message.minute, 0, 59, 0)
+        });
+        updateAmbientUi();
+        return;
+      }
+      if (message.type === "seen") {
+        showSeenRipple();
+        exciteCompanion("seen");
+        recordMemory("seen", state.bg, "them");
+        updateAmbientUi();
+      }
+      if (message.type === "play") {
+        exciteCompanion("play");
+        recordMemory("play", state.bg, "them");
+        updateAmbientUi();
+      }
+    } catch (err) {
+      console.warn("Dropped unreadable signal event", err);
     }
   }
 
@@ -344,12 +465,186 @@
       setStatus("Reconnecting", "off", roomId.slice(0, 8));
     }
     if (connectedRelays > 0 && pendingLocal) schedulePublish(true);
+    if (connectedRelays > 0) publishHeartbeat();
+  }
+
+  function startAmbientTimers() {
+    if (ambientTimer) clearInterval(ambientTimer);
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    ambientTimer = window.setInterval(updateAmbientUi, 10000);
+    heartbeatTimer = window.setInterval(publishHeartbeat, HEARTBEAT_MS);
+    updateAmbientUi();
+  }
+
+  async function publishHeartbeat() {
+    if (!bus || connectedRelays <= 0) return;
+    const now = new Date();
+    const message = {
+      type: "presence",
+      id: eventId("presence"),
+      at: Date.now(),
+      wake: Boolean(wakeLock),
+      shelf: shelfMode,
+      tz: timezoneName(),
+      offset: -now.getTimezoneOffset(),
+      hour: now.getHours(),
+      minute: now.getMinutes()
+    };
+    try {
+      const sent = bus.publishEvent(await encryptEvent(message));
+      if (sent > 0) rememberEvent(message.id);
+    } catch (err) {
+      console.warn("Signal presence failed", err);
+    }
+  }
+
+  async function sendSeenPulse() {
+    showSeenRipple();
+    exciteCompanion("seen");
+    recordMemory("seen", state.bg, "you");
+    if (!bus || connectedRelays <= 0) return false;
+    const message = {
+      type: "seen",
+      id: eventId("seen"),
+      at: Date.now(),
+      color: state.bg
+    };
+    try {
+      const sent = bus.publishEvent(await encryptEvent(message));
+      if (sent > 0) rememberEvent(message.id);
+      return sent > 0;
+    } catch (err) {
+      console.warn("Signal seen pulse failed", err);
+      return false;
+    }
+  }
+
+  async function sendPlayPulse() {
+    exciteCompanion("play");
+    recordMemory("play", state.bg, "you");
+    if (!bus || connectedRelays <= 0) return false;
+    const message = {
+      type: "play",
+      id: eventId("play"),
+      at: Date.now(),
+      color: state.bg
+    };
+    try {
+      const sent = bus.publishEvent(await encryptEvent(message));
+      if (sent > 0) rememberEvent(message.id);
+      return sent > 0;
+    } catch (err) {
+      console.warn("Signal play pulse failed", err);
+      return false;
+    }
+  }
+
+  function showSeenRipple() {
+    els.seenRipple.classList.remove("hidden");
+    els.seenRipple.style.animation = "none";
+    void els.seenRipple.offsetWidth;
+    els.seenRipple.style.animation = "";
+    window.setTimeout(() => els.seenRipple.classList.add("hidden"), 1200);
+  }
+
+  function rememberEvent(id) {
+    if (!id) return;
+    seenEvents.add(id);
+    if (seenEvents.size > 200) {
+      const first = seenEvents.values().next().value;
+      seenEvents.delete(first);
+    }
+  }
+
+  function eventId(type) {
+    return [type || "event", deviceId.slice(0, 8), Date.now().toString(36), Math.random().toString(16).slice(2, 8)].join("-");
+  }
+
+  function updateAmbientUi() {
+    const protocol = protocolForColor(state.bg);
+    const age = state.updatedAt ? Date.now() - state.updatedAt : 0;
+    const staleMs = Math.max(1, Number(protocol.staleMins) || 240) * 60000;
+    const expireMs = Math.max(0, Number(protocol.expireMins) || 0) * 60000;
+    const freshness = state.updatedAt ? clamp(1 - (age / staleMs), 0, 1) : 0;
+    const expired = expireMs > 0 && age > expireMs;
+    const remote = latestRemotePresence();
+    const remoteAge = remote ? Date.now() - remote.receivedAt : Infinity;
+    const localHour = new Date().getHours();
+    const night = shelfMode && (localHour < 7 || localHour >= 22);
+
+    els.surface.style.setProperty("--freshness", String(freshness.toFixed(3)));
+    els.surface.style.setProperty("--night-opacity", night ? ".34" : "0");
+    els.surface.style.setProperty("--remote-hue", String(remote ? remoteHue(remote.hour) : 210));
+    setChromeDrift();
+    els.surface.classList.toggle("night-mode", night);
+
+    els.protocolName.textContent = protocol.label || "Signal";
+    els.freshnessText.textContent = expired ? "expired " + formatAge(age) : state.updatedAt ? formatAge(age) : "waiting";
+    els.partnerText.textContent = remote ? partnerStatus(remote, remoteAge) : "partner waiting";
+    els.remoteTimeText.textContent = remote ? "there " + formatRemoteClock(remote) : "there --:--";
+  }
+
+  function protocolForColor(color) {
+    const clean = validHex(color) || DEFAULT_BG;
+    return legend.find((item) => sameColor(item.color, clean)) || {
+      id: "custom",
+      color: clean,
+      label: "",
+      staleMins: 240,
+      expireMins: 0,
+      intensity: 1
+    };
+  }
+
+  function latestRemotePresence() {
+    let latest = null;
+    remotePresence.forEach((item) => {
+      if (!latest || item.receivedAt > latest.receivedAt) latest = item;
+    });
+    return latest;
+  }
+
+  function partnerStatus(remote, age) {
+    if (age > PRESENCE_STALE_MS) return "quiet " + formatAge(age);
+    const parts = [remote.wake ? "awake" : "online"];
+    if (remote.shelf) parts.push("shelf");
+    parts.push(formatAge(age));
+    return parts.join(" · ");
+  }
+
+  function formatRemoteClock(remote) {
+    const hour = clampInt(remote.hour, 0, 23, 12);
+    const minute = clampInt(remote.minute, 0, 59, 0);
+    const suffix = hour >= 12 ? "PM" : "AM";
+    const twelve = hour % 12 || 12;
+    return twelve + ":" + String(minute).padStart(2, "0") + " " + suffix;
+  }
+
+  function remoteHue(hour) {
+    if (hour < 5) return 255;
+    if (hour < 8) return 32;
+    if (hour < 18) return 200;
+    if (hour < 21) return 28;
+    return 250;
+  }
+
+  function setChromeDrift() {
+    if (!shelfMode) {
+      els.surface.style.setProperty("--drift-x", "0px");
+      els.surface.style.setProperty("--drift-y", "0px");
+      return;
+    }
+    const t = Date.now() / 1000;
+    els.surface.style.setProperty("--drift-x", (Math.sin(t / 83) * 5).toFixed(1) + "px");
+    els.surface.style.setProperty("--drift-y", (Math.cos(t / 97) * 4).toFixed(1) + "px");
   }
 
   function setBackground(color) {
     const clean = validHex(color);
     if (!clean) return;
+    const changed = state.bg !== clean;
     state.bg = clean;
+    if (changed) recordMemory("color", clean, "you");
     markLocalChange(true);
   }
 
@@ -397,6 +692,7 @@
     addPoint(event, true);
     currentStroke = null;
     pruneState(state);
+    recordMemory("ink", state.bg, "you");
     markLocalChange(true);
   }
 
@@ -422,6 +718,7 @@
       c: validHex(color) || "#ffffff",
       w: clampInt(width, 2, 22, 8),
       t: Date.now(),
+      m: motionInk ? 1 : 0,
       p: []
     };
   }
@@ -460,7 +757,7 @@
     if (!bus || connectedRelays <= 0) return;
     try {
       const payload = await encryptState(state);
-      const sent = bus.publish(payload);
+      const sent = bus.publishState(payload);
       if (sent > 0) pendingLocal = false;
     } catch (err) {
       console.warn("Signal publish failed", err);
@@ -475,6 +772,7 @@
       v: 1,
       alg: "A256GCM",
       room: roomId,
+      kind: "state",
       id: [value.origin || "", value.updatedAt || 0, value.seq || 0].join(":"),
       iv: b64urlEncode(iv),
       data: b64urlEncode(cipher)
@@ -484,6 +782,39 @@
   async function decryptState(payload) {
     const envelope = JSON.parse(payload);
     if (!envelope || envelope.v !== 1 || envelope.room !== roomId) throw new Error("wrong room");
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: b64urlDecode(envelope.iv) },
+      aesKey,
+      b64urlDecode(envelope.data)
+    );
+    return JSON.parse(dec.decode(plain));
+  }
+
+  async function encryptEvent(value) {
+    const event = {
+      ...value,
+      v: 1,
+      id: value.id || eventId(value.type || "event"),
+      origin: deviceId,
+      at: value.at || Date.now()
+    };
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const bytes = enc.encode(JSON.stringify(event));
+    const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aesKey, bytes));
+    return JSON.stringify({
+      v: 1,
+      alg: "A256GCM",
+      room: roomId,
+      kind: "event",
+      id: event.id,
+      iv: b64urlEncode(iv),
+      data: b64urlEncode(cipher)
+    });
+  }
+
+  async function decryptEvent(payload) {
+    const envelope = JSON.parse(payload);
+    if (!envelope || envelope.v !== 1 || envelope.room !== roomId || envelope.kind !== "event") throw new Error("wrong event");
     const plain = await crypto.subtle.decrypt(
       { name: "AES-GCM", iv: b64urlDecode(envelope.iv) },
       aesKey,
@@ -527,6 +858,7 @@
       c: validHex(stroke.c) || "#ffffff",
       w: clampInt(stroke.w, 2, 22, 8),
       t: Math.max(0, Number(stroke.t) || 0),
+      m: stroke.m ? 1 : 0,
       p: points
     };
   }
@@ -625,7 +957,11 @@
     setUiContrast(bg);
     renderLegend();
     renderInk();
-    if (remote) showPulse();
+    updateAmbientUi();
+    if (remote) {
+      showPulse();
+      exciteCompanion("seen");
+    }
   }
 
   function setUiContrast(color) {
@@ -694,6 +1030,34 @@
         renderLegend();
       });
 
+      const stale = document.createElement("input");
+      stale.type = "number";
+      stale.min = "1";
+      stale.max = "1440";
+      stale.step = "1";
+      stale.value = String(item.staleMins || 240);
+      stale.title = "Fresh minutes";
+      stale.setAttribute("aria-label", "Fresh minutes " + (index + 1));
+      stale.addEventListener("input", () => {
+        legend[index].staleMins = clampInt(stale.value, 1, 1440, 240);
+        saveLegend();
+        updateAmbientUi();
+      });
+
+      const expire = document.createElement("input");
+      expire.type = "number";
+      expire.min = "0";
+      expire.max = "1440";
+      expire.step = "1";
+      expire.value = String(item.expireMins || 0);
+      expire.title = "Expire minutes, 0 means never";
+      expire.setAttribute("aria-label", "Expire minutes " + (index + 1));
+      expire.addEventListener("input", () => {
+        legend[index].expireMins = clampInt(expire.value, 0, 1440, 0);
+        saveLegend();
+        updateAmbientUi();
+      });
+
       const use = document.createElement("button");
       use.type = "button";
       use.textContent = "Use";
@@ -702,7 +1066,7 @@
         closeSettings();
       });
 
-      row.append(color, label, use);
+      row.append(color, label, stale, expire, use);
       els.legendEditor.appendChild(row);
     });
   }
@@ -714,26 +1078,121 @@
     state.strokes.forEach((stroke) => drawStroke(stroke, rect.width, rect.height));
   }
 
+  function startVisualLoop() {
+    if (animationFrame) cancelAnimationFrame(animationFrame);
+    const tick = () => {
+      if (state.strokes.some((stroke) => stroke.m)) renderInk();
+      renderCompanion();
+      companionEnergy = Math.max(0.22, companionEnergy * 0.992);
+      animationFrame = requestAnimationFrame(tick);
+    };
+    tick();
+  }
+
+  function renderCompanion() {
+    if (!companionCtx) return;
+    const rect = els.companionCanvas.getBoundingClientRect();
+    const w = rect.width;
+    const h = rect.height;
+    if (!w || !h) return;
+    const protocol = protocolForColor(state.bg);
+    const freshness = state.updatedAt ? clamp(1 - ((Date.now() - state.updatedAt) / (Math.max(1, Number(protocol.staleMins) || 240) * 60000)), 0, 1) : 0;
+    const t = performance.now() / 1000;
+    const base = hexToRgb(state.bg);
+    const size = Math.min(94, Math.max(54, Math.min(w, h) * 0.11)) * (0.88 + companionEnergy * 0.28);
+    const x = w * (0.78 + Math.sin(t / 7) * 0.035);
+    const y = h * (0.26 + Math.cos(t / 8.7) * 0.045);
+    const bounce = Math.sin(t * (2.4 + companionEnergy)) * (4 + companionEnergy * 8);
+    const blink = Math.sin(t * 1.7) > 0.965 ? 0.16 : 1;
+
+    companionCtx.clearRect(0, 0, w, h);
+    companionCtx.save();
+    companionCtx.globalAlpha = shelfMode ? 0.32 : 0.48 + freshness * 0.25;
+    companionCtx.translate(x, y + bounce);
+    companionCtx.rotate(Math.sin(t / 4) * 0.08);
+
+    const body = `rgba(${255 - base.r * 0.45},${255 - base.g * 0.35},${255 - base.b * 0.25},.92)`;
+    const accent = `rgba(${Math.max(40, base.r)},${Math.max(40, base.g)},${Math.max(40, base.b)},.88)`;
+    companionCtx.shadowColor = body;
+    companionCtx.shadowBlur = 24 + companionEnergy * 22;
+    companionCtx.fillStyle = body;
+    roundRect(companionCtx, -size * 0.52, -size * 0.36, size * 1.04, size * 0.72, size * 0.32);
+    companionCtx.fill();
+
+    companionCtx.shadowBlur = 0;
+    companionCtx.fillStyle = accent;
+    companionCtx.beginPath();
+    companionCtx.ellipse(-size * 0.28, -size * 0.34, size * 0.18, size * 0.13, -0.45, 0, Math.PI * 2);
+    companionCtx.ellipse(size * 0.30, -size * 0.34, size * 0.18, size * 0.13, 0.45, 0, Math.PI * 2);
+    companionCtx.fill();
+
+    companionCtx.fillStyle = "rgba(12,14,18,.86)";
+    companionCtx.beginPath();
+    companionCtx.ellipse(-size * 0.18, -size * 0.04, size * 0.055, size * 0.075 * blink, 0, 0, Math.PI * 2);
+    companionCtx.ellipse(size * 0.18, -size * 0.04, size * 0.055, size * 0.075 * blink, 0, 0, Math.PI * 2);
+    companionCtx.fill();
+
+    companionCtx.strokeStyle = "rgba(12,14,18,.62)";
+    companionCtx.lineWidth = Math.max(2, size * 0.035);
+    companionCtx.lineCap = "round";
+    companionCtx.beginPath();
+    const smile = companionMood === "play" ? size * 0.11 : companionMood === "seen" ? size * 0.06 : size * 0.035;
+    companionCtx.moveTo(-size * 0.12, size * 0.12);
+    companionCtx.quadraticCurveTo(0, size * (0.14 + companionEnergy * 0.06), size * 0.12, size * 0.12 + smile);
+    companionCtx.stroke();
+
+    companionCtx.strokeStyle = body;
+    companionCtx.globalAlpha *= 0.55;
+    for (let i = 0; i < 5; i += 1) {
+      const a = t * 1.2 + i * 1.256;
+      companionCtx.beginPath();
+      companionCtx.arc(Math.cos(a) * size * 0.78, Math.sin(a) * size * 0.52, size * (0.035 + i * 0.004), 0, Math.PI * 2);
+      companionCtx.stroke();
+    }
+
+    companionCtx.restore();
+  }
+
+  function exciteCompanion(reason) {
+    companionMood = reason === "play" ? "play" : reason === "seen" ? "seen" : "calm";
+    companionEnergy = Math.min(1.2, companionEnergy + (reason === "play" ? 0.58 : 0.34));
+    window.setTimeout(() => { companionMood = "calm"; }, 1800);
+  }
+
   function drawStroke(stroke, width, height) {
     const points = stroke.p || [];
     if (!points.length) return;
+    const animated = stroke.m ? 1 : 0;
+    const wave = animated ? Math.max(2, (stroke.w || 8) * 0.55) : 0;
+    const now = performance.now();
+    const pointAt = (point, index) => {
+      const p = toCanvasPoint(point, width, height);
+      if (!animated) return p;
+      const phase = (now / 520) + index * 0.72 + (stroke.t || 0) / 777;
+      return {
+        x: p.x + Math.sin(phase) * wave,
+        y: p.y + Math.cos(phase * 0.86) * wave
+      };
+    };
     ctx.save();
     ctx.strokeStyle = stroke.c || "#ffffff";
     ctx.lineWidth = stroke.w || 8;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
+    ctx.shadowColor = stroke.c || "#ffffff";
+    ctx.shadowBlur = animated ? 10 : 0;
     ctx.beginPath();
-    const first = toCanvasPoint(points[0], width, height);
+    const first = pointAt(points[0], 0);
     ctx.moveTo(first.x, first.y);
     if (points.length === 1) {
       ctx.lineTo(first.x + 0.1, first.y + 0.1);
     } else {
       for (let i = 1; i < points.length - 1; i += 1) {
-        const current = toCanvasPoint(points[i], width, height);
-        const next = toCanvasPoint(points[i + 1], width, height);
+        const current = pointAt(points[i], i);
+        const next = pointAt(points[i + 1], i + 1);
         ctx.quadraticCurveTo(current.x, current.y, (current.x + next.x) / 2, (current.y + next.y) / 2);
       }
-      const last = toCanvasPoint(points[points.length - 1], width, height);
+      const last = pointAt(points[points.length - 1], points.length - 1);
       ctx.lineTo(last.x, last.y);
     }
     ctx.stroke();
@@ -744,16 +1203,38 @@
     return { x: (point[0] / 10000) * width, y: (point[1] / 10000) * height };
   }
 
+  function roundRect(context, x, y, width, height, radius) {
+    const r = Math.min(radius, width / 2, height / 2);
+    context.beginPath();
+    context.moveTo(x + r, y);
+    context.lineTo(x + width - r, y);
+    context.quadraticCurveTo(x + width, y, x + width, y + r);
+    context.lineTo(x + width, y + height - r);
+    context.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+    context.lineTo(x + r, y + height);
+    context.quadraticCurveTo(x, y + height, x, y + height - r);
+    context.lineTo(x, y + r);
+    context.quadraticCurveTo(x, y, x + r, y);
+    context.closePath();
+  }
+
   function resizeCanvas() {
     const rect = els.surface.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
     els.canvas.width = Math.max(1, Math.round(rect.width * dpr));
     els.canvas.height = Math.max(1, Math.round(rect.height * dpr));
+    els.companionCanvas.width = Math.max(1, Math.round(rect.width * dpr));
+    els.companionCanvas.height = Math.max(1, Math.round(rect.height * dpr));
     els.canvas.style.width = rect.width + "px";
     els.canvas.style.height = rect.height + "px";
+    els.companionCanvas.style.width = rect.width + "px";
+    els.companionCanvas.style.height = rect.height + "px";
     ctx = els.canvas.getContext("2d", { alpha: true });
+    companionCtx = els.companionCanvas.getContext("2d", { alpha: true });
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    companionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     renderInk();
+    renderCompanion();
   }
 
   function openSettings() {
@@ -801,6 +1282,23 @@
     localStorage.setItem("scope-signal:mode", mode);
     els.drawToggle.setAttribute("aria-pressed", mode === "draw" ? "true" : "false");
     els.surface.classList.toggle("draw-mode", mode === "draw");
+    bumpTray();
+  }
+
+  function setMotionInk(on) {
+    motionInk = Boolean(on);
+    localStorage.setItem("scope-signal:motion", motionInk ? "on" : "off");
+    els.motionToggle.setAttribute("aria-pressed", motionInk ? "true" : "false");
+    bumpTray();
+  }
+
+  function setShelfMode(on) {
+    shelfMode = Boolean(on);
+    localStorage.setItem("scope-signal:shelf", shelfMode ? "on" : "off");
+    els.shelfToggle.setAttribute("aria-pressed", shelfMode ? "true" : "false");
+    els.surface.classList.toggle("shelf-mode", shelfMode);
+    updateAmbientUi();
+    publishHeartbeat();
     bumpTray();
   }
 
@@ -899,6 +1397,7 @@
     els.wakeSettingsButton.textContent = active ? "Awake" : wakeWanted ? "Retry" : "Turn On";
     els.wakeState.textContent = detail || "Checking screen lock";
     els.wakeHelp.textContent = wakeHelpText(kind);
+    if (kind === "active" || kind === "released" || kind === "blocked") publishHeartbeat();
   }
 
   function wakeHelpText(kind) {
@@ -941,13 +1440,17 @@
     try {
       const raw = localStorage.getItem(legendKey());
       const parsed = raw ? JSON.parse(raw) : null;
-      if (!Array.isArray(parsed)) return DEFAULT_LEGEND.map((item) => ({ ...item }));
+      if (!Array.isArray(parsed)) return DEFAULT_LEGEND.map((item, index) => ({ ...item, id: "p" + index, staleMins: 240, expireMins: 0, intensity: 1 }));
       return DEFAULT_LEGEND.map((fallback, index) => ({
+        id: String((parsed[index] && parsed[index].id) || ("p" + index)),
         color: validHex(parsed[index] && parsed[index].color) || fallback.color,
-        label: String((parsed[index] && parsed[index].label) || "").slice(0, 48)
+        label: String((parsed[index] && parsed[index].label) || "").slice(0, 48),
+        staleMins: clampInt(parsed[index] && parsed[index].staleMins, 1, 1440, 240),
+        expireMins: clampInt(parsed[index] && parsed[index].expireMins, 0, 1440, 0),
+        intensity: clamp(Number(parsed[index] && parsed[index].intensity) || 1, 0.35, 1.4)
       }));
     } catch (_) {
-      return DEFAULT_LEGEND.map((item) => ({ ...item }));
+      return DEFAULT_LEGEND.map((item, index) => ({ ...item, id: "p" + index, staleMins: 240, expireMins: 0, intensity: 1 }));
     }
   }
 
@@ -957,12 +1460,101 @@
     } catch (_) {}
   }
 
+  function loadMemory() {
+    try {
+      const raw = localStorage.getItem(memoryKey());
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed.map(normalizeMemoryItem).filter(Boolean).slice(0, MEMORY_MAX);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function normalizeMemoryItem(item) {
+    if (!item || typeof item !== "object") return null;
+    return {
+      type: String(item.type || "color").slice(0, 16),
+      who: item.who === "them" ? "them" : "you",
+      color: validHex(item.color) || DEFAULT_BG,
+      label: String(item.label || "").slice(0, 48),
+      at: Math.max(0, Number(item.at) || Date.now())
+    };
+  }
+
+  function saveMemory() {
+    try {
+      localStorage.setItem(memoryKey(), JSON.stringify(memory.slice(0, MEMORY_MAX)));
+    } catch (_) {}
+  }
+
+  function recordMemory(type, color, who) {
+    const clean = validHex(color) || state.bg || DEFAULT_BG;
+    const protocol = protocolForColor(clean);
+    const item = normalizeMemoryItem({
+      type,
+      who,
+      color: clean,
+      label: protocol.label || type,
+      at: Date.now()
+    });
+    if (!item) return;
+    const prev = memory[0];
+    if (prev && prev.type === item.type && prev.who === item.who && prev.color === item.color && Date.now() - prev.at < 2500) return;
+    memory.unshift(item);
+    memory = memory.slice(0, MEMORY_MAX);
+    saveMemory();
+    renderMemory();
+  }
+
+  function renderMemory() {
+    els.memoryList.innerHTML = "";
+    if (!memory.length) {
+      const empty = document.createElement("div");
+      empty.className = "memory-empty";
+      empty.textContent = "No local memory yet.";
+      els.memoryList.appendChild(empty);
+      return;
+    }
+    memory.slice(0, 12).forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "memory-item";
+
+      const dot = document.createElement("span");
+      dot.className = "memory-dot";
+      dot.style.background = item.color;
+
+      const name = document.createElement("span");
+      name.className = "memory-name";
+      name.textContent = memoryLabel(item);
+
+      const when = document.createElement("span");
+      when.className = "memory-when";
+      when.textContent = formatAge(Date.now() - item.at);
+
+      row.append(dot, name, when);
+      els.memoryList.appendChild(row);
+    });
+  }
+
+  function memoryLabel(item) {
+    const who = item.who === "them" ? "Them" : "You";
+    if (item.type === "seen") return who + " saw it";
+    if (item.type === "play") return who + " played";
+    if (item.type === "ink") return who + " drew";
+    return who + " set " + (item.label || item.color);
+  }
+
   function cacheKey() {
     return "scope-signal:state:" + roomId;
   }
 
   function legendKey() {
     return "scope-signal:legend:" + roomId;
+  }
+
+  function memoryKey() {
+    return "scope-signal:memory:" + roomId;
   }
 
   function getRoomSecret() {
@@ -1038,6 +1630,15 @@
     return "";
   }
 
+  function hexToRgb(value) {
+    const hex = validHex(value) || DEFAULT_BG;
+    return {
+      r: parseInt(hex.slice(1, 3), 16),
+      g: parseInt(hex.slice(3, 5), 16),
+      b: parseInt(hex.slice(5, 7), 16)
+    };
+  }
+
   function sameColor(a, b) {
     return validHex(a) === validHex(b);
   }
@@ -1048,6 +1649,25 @@
       v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
     );
     return (0.2126 * rgb[0]) + (0.7152 * rgb[1]) + (0.0722 * rgb[2]);
+  }
+
+  function formatAge(ms) {
+    const sec = Math.max(0, Math.floor(ms / 1000));
+    if (sec < 8) return "now";
+    if (sec < 60) return sec + "s ago";
+    const min = Math.floor(sec / 60);
+    if (min < 60) return min + "m ago";
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return hr + "h ago";
+    return Math.floor(hr / 24) + "d ago";
+  }
+
+  function timezoneName() {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch (_) {
+      return "";
+    }
   }
 
   function clamp(value, min, max) {
@@ -1065,7 +1685,7 @@
       bg: value.bg,
       clearAt: value.clearAt || 0,
       deleted: (value.deleted || []).map((item) => [item.id, item.t]),
-      strokes: (value.strokes || []).map((stroke) => [stroke.id, stroke.c, stroke.w, stroke.t, stroke.p.length])
+      strokes: (value.strokes || []).map((stroke) => [stroke.id, stroke.c, stroke.w, stroke.t, stroke.m || 0, stroke.p.length])
     });
   }
 
