@@ -43,6 +43,7 @@
     <button class="tool" id="clearInk" type="button">Clear</button>
     <button class="tool" id="shareRoom" type="button">Share</button>
     <button class="tool" id="openSettings" type="button">Room</button>
+    <button class="tool" id="wakeToggle" type="button" aria-pressed="false" title="Keep screen awake">Awake</button>
   </nav>
 
   <div class="shade hidden" id="settingsShade"></div>
@@ -56,6 +57,15 @@
     <div class="copy-row">
       <input id="roomLink" type="text" readonly>
       <button id="copyRoomLink" type="button">Copy</button>
+    </div>
+
+    <div class="settings-head compact">
+      <h2>Screen</h2>
+      <button class="ghost" id="wakeSettingsButton" type="button">Keep Awake</button>
+    </div>
+    <div class="wake-card" id="wakeCard">
+      <div class="wake-state" id="wakeState">Checking screen lock</div>
+      <p id="wakeHelp">Signal will request a screen wake lock when the browser allows it.</p>
     </div>
 
     <div class="settings-head compact">

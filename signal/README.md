@@ -26,18 +26,23 @@ For a shared private legend, agree out of band on the meanings and set the same 
 
 iOS Safari:
 
-1. Open the room URL in Safari.
-2. Tap Share, then Add to Home Screen.
-3. Launch Signal from the Home Screen icon for the full-screen web app shell.
-4. For an always-on shelf phone, set Auto-Lock to Never or use Guided Access so the device does not leave the app.
+1. Plug the phone into power.
+2. Turn off Low Power Mode.
+3. Go to Settings -> Display & Brightness -> Auto-Lock -> Never.
+4. Open the room URL in Safari.
+5. Tap Share, then Add to Home Screen.
+6. Launch Signal from the Home Screen icon for the full-screen web app shell.
+7. Tap Awake in Signal. If it says a device setting is required, the iPhone settings above are the thing keeping the screen on.
+8. Optional shelf mode: turn on Guided Access, start it after opening Signal, and set Guided Access Display Auto-Lock to Never.
 
 Android:
 
 1. Open the room URL in Chrome or the kiosk browser.
 2. Use Install app or Add to Home screen when available.
-3. For kiosk use, set the browser or device policy to reopen that exact room URL after wake/reboot.
+3. Tap Awake in Signal.
+4. For kiosk use, set the browser or device policy to reopen that exact room URL after wake/reboot.
 
-Where supported, Signal requests the Screen Wake Lock API. iOS still needs device-level auto-lock settings for a reliable always-on display.
+Where supported, Signal requests the Screen Wake Lock API and shows whether the browser reports an active lock. Older iPhones and locked-down browsers still need device-level Auto-Lock or Guided Access settings for a reliable always-on display.
 
 ## Transport Notes
 

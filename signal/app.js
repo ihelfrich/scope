@@ -43,12 +43,16 @@
     clearInk: $("#clearInk"),
     shareRoom: $("#shareRoom"),
     openSettings: $("#openSettings"),
+    wakeToggle: $("#wakeToggle"),
     settingsPanel: $("#settingsPanel"),
     settingsShade: $("#settingsShade"),
     closeSettings: $("#closeSettings"),
     doneSettings: $("#doneSettings"),
     roomLink: $("#roomLink"),
     copyRoomLink: $("#copyRoomLink"),
+    wakeSettingsButton: $("#wakeSettingsButton"),
+    wakeState: $("#wakeState"),
+    wakeHelp: $("#wakeHelp"),
     legendEditor: $("#legendEditor"),
     newRoom: $("#newRoom")
   };
@@ -64,6 +68,8 @@
   let publishTimer = 0;
   let trayTimer = 0;
   let wakeLock = null;
+  let wakeRetryTimer = 0;
+  let wakeWanted = localStorage.getItem("scope-signal:wake") !== "off";
   let currentStroke = null;
   let mode = localStorage.getItem("scope-signal:mode") || "color";
   let inkColor = validHex(localStorage.getItem("scope-signal:ink")) || "#ffffff";
@@ -218,6 +224,7 @@
     bus.addEventListener("message", onBusMessage);
     bus.start();
 
+    updateWakeUi("checking", "Checking screen lock");
     requestWakeLock();
     registerServiceWorker();
 
@@ -226,6 +233,7 @@
       state: () => structuredCloneSafe(state),
       connectedRelays: () => connectedRelays,
       relays: () => bus ? Array.from(bus.connected) : [],
+      wake: () => ({ wanted: wakeWanted, active: Boolean(wakeLock), supported: wakeSupported() }),
       setColor: (color) => {
         setBackground(color);
         return structuredCloneSafe(state);
@@ -251,14 +259,20 @@
     window.addEventListener("online", () => {
       if (bus) bus.reconnectNow();
       if (pendingLocal) schedulePublish(true);
+      requestWakeLock();
     });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
         requestWakeLock();
         if (bus) bus.reconnectNow();
         if (pendingLocal) schedulePublish(true);
+      } else {
+        updateWakeUi(wakeWanted && wakeLock ? "active" : "waiting", "Hidden");
       }
     });
+    document.addEventListener("pointerdown", () => {
+      if (wakeWanted && !wakeLock) requestWakeLock();
+    }, { capture: true });
 
     els.canvas.addEventListener("pointerdown", onPointerDown);
     els.canvas.addEventListener("pointermove", onPointerMove);
@@ -280,6 +294,8 @@
     els.undoInk.addEventListener("click", undoInk);
     els.clearInk.addEventListener("click", clearInk);
     els.shareRoom.addEventListener("click", copyRoomLink);
+    els.wakeToggle.addEventListener("click", ensureWakeLock);
+    els.wakeSettingsButton.addEventListener("click", ensureWakeLock);
     els.openSettings.addEventListener("click", openSettings);
     els.closeSettings.addEventListener("click", closeSettings);
     els.doneSettings.addEventListener("click", closeSettings);
@@ -811,14 +827,94 @@
   }
 
   async function requestWakeLock() {
-    if (!("wakeLock" in navigator) || document.visibilityState !== "visible") return;
-    try {
-      if (wakeLock) return;
-      wakeLock = await navigator.wakeLock.request("screen");
-      wakeLock.addEventListener("release", () => { wakeLock = null; });
-    } catch (_) {
-      wakeLock = null;
+    if (wakeRetryTimer) {
+      clearTimeout(wakeRetryTimer);
+      wakeRetryTimer = 0;
     }
+    if (!wakeWanted) {
+      updateWakeUi("off", "Awake off");
+      return false;
+    }
+    if (document.visibilityState !== "visible") {
+      updateWakeUi("waiting", "Hidden");
+      return false;
+    }
+    if (!window.isSecureContext) {
+      updateWakeUi("unsupported", "HTTPS required");
+      return false;
+    }
+    if (!wakeSupported()) {
+      updateWakeUi("unsupported", "Device setting required");
+      return false;
+    }
+    try {
+      if (wakeLock) {
+        updateWakeUi("active", "Screen held on");
+        return true;
+      }
+      wakeLock = await navigator.wakeLock.request("screen");
+      wakeLock.addEventListener("release", () => {
+        wakeLock = null;
+        updateWakeUi(wakeWanted ? "released" : "off", wakeWanted ? "Tap Awake" : "Awake off");
+        if (wakeWanted && document.visibilityState === "visible") scheduleWakeRetry();
+      });
+      updateWakeUi("active", "Screen held on");
+      return true;
+    } catch (err) {
+      wakeLock = null;
+      updateWakeUi("blocked", wakeErrorMessage(err));
+      scheduleWakeRetry();
+      return false;
+    }
+  }
+
+  async function ensureWakeLock() {
+    wakeWanted = true;
+    localStorage.setItem("scope-signal:wake", "on");
+    await requestWakeLock();
+    bumpTray();
+  }
+
+  function wakeSupported() {
+    return "wakeLock" in navigator && navigator.wakeLock && typeof navigator.wakeLock.request === "function";
+  }
+
+  function scheduleWakeRetry() {
+    if (!wakeWanted || wakeRetryTimer || document.visibilityState !== "visible" || !wakeSupported()) return;
+    wakeRetryTimer = window.setTimeout(() => {
+      wakeRetryTimer = 0;
+      requestWakeLock();
+    }, 15000);
+  }
+
+  function updateWakeUi(kind, detail) {
+    const active = kind === "active";
+    const warning = kind === "unsupported" || kind === "blocked" || kind === "released";
+    const off = kind === "off";
+    els.wakeToggle.setAttribute("aria-pressed", active ? "true" : "false");
+    els.wakeToggle.classList.toggle("warn", warning);
+    els.wakeToggle.classList.toggle("off", off);
+    els.wakeToggle.textContent = active ? "Awake" : warning ? "Awake?" : "Awake";
+    els.wakeToggle.title = wakeHelpText(kind);
+    els.wakeSettingsButton.textContent = active ? "Awake" : wakeWanted ? "Retry" : "Turn On";
+    els.wakeState.textContent = detail || "Checking screen lock";
+    els.wakeHelp.textContent = wakeHelpText(kind);
+  }
+
+  function wakeHelpText(kind) {
+    if (kind === "active") return "This browser says Signal is holding the screen awake.";
+    if (kind === "unsupported") return "Set the device Auto-Lock or Guided Access Display Auto-Lock to Never.";
+    if (kind === "blocked") return "The browser or battery settings blocked the wake lock. Tap Retry after changing power settings.";
+    if (kind === "released") return "The browser released the wake lock. Signal will retry while this page is visible.";
+    if (kind === "off") return "Signal is not asking the browser to keep the screen awake.";
+    return "Signal will request a screen wake lock when the browser allows it.";
+  }
+
+  function wakeErrorMessage(err) {
+    if (!err || !err.name) return "Wake lock blocked";
+    if (err.name === "NotAllowedError") return "Wake lock not allowed";
+    if (err.name === "NotSupportedError") return "Device setting required";
+    return err.name;
   }
 
   function registerServiceWorker() {
