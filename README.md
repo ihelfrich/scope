@@ -7,7 +7,7 @@ A small suite of tools that do real work without a server. Every one of them run
 ## The tools
 
 - **Beam** — send a file straight to another device. Two browsers open a direct, encrypted WebRTC connection by trading one short code each (by text, email, or over the phone). After that, files and chat travel machine to machine. No upload, no account, no server-imposed size cap. An optional passphrase adds AES-GCM on top of the transport's built-in DTLS.
-- **Signal** — a real-time ambient color and drawing surface for two devices. Both devices open the same room URL; state is encrypted client-side from the URL fragment and retained on public MQTT relays so a freshly opened or waking screen catches up to the current color and ink.
+- **Signal** — a real-time ambient ritual surface for two devices. Both devices open the same room URL; encrypted retained state carries color, ink, animated doodles, freshness, and current surface recovery, while encrypted transient events carry presence, seen pulses, and play pulses. Private protocol labels and ambient memory stay local-only.
 - **Convert** (was DocScope) — drop a PDF, DOCX, EPUB, RTF, or scanned image and get clean, correctly ordered text. Born-digital extraction is instant and lossless; scans fall back to in-browser OCR. Export to text, Markdown, RTF, or searchable PDF.
 - **Clean** (was MetaScope) — see what a photo or PDF is carrying (GPS, camera serial, timestamps, editing software, hidden thumbnails) and strip all of it before you share.
 - **Depth** (was DepthScope) — a monocular depth model runs on your GPU and turns a flat photo into an orbitable 3D relief you can light and record.

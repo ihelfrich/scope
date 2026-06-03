@@ -2,7 +2,7 @@
 
 Live app: https://ihelfrich.github.io/scope/signal/
 
-Signal is a two-device ambient surface. Both devices open the same room URL. A color change or freehand stroke is encrypted in the browser, published to retained MQTT topics on public relays, and mirrored by the other device over WebSockets.
+Signal is a two-device ambient surface. Both devices open the same room URL. A color change, freehand stroke, animated doodle, seen pulse, or play pulse is encrypted in the browser, published to public relays, and mirrored by the other device over WebSockets.
 
 ## Room URLs
 
@@ -16,11 +16,26 @@ The room secret stays in the URL fragment, so GitHub Pages never receives it. Th
 
 Anyone with the full room URL can control the room. Make a new room from `Room -> New Room` if the link leaks.
 
-## Private color legend
+## Protocols
 
-Use `Room -> Private Legend` to set each swatch's color and local meaning. Those labels are saved only in that device's `localStorage`; they are not sent to relays and are not in this repository.
+Use `Room -> Private Legend` to turn each swatch into a private protocol:
 
-For a shared private legend, agree out of band on the meanings and set the same swatch colors on both devices. Keep the sensitive meaning text out of commits, screenshots, and public issue/PR comments.
+- color
+- local meaning label
+- freshness window, in minutes
+- optional expiry, in minutes
+
+Those labels and timing rules are saved only in that device's `localStorage`; they are not sent to relays and are not in this repository. For a shared private legend, agree out of band on the meanings and set the same swatch colors and timing rules on both devices. Keep sensitive meaning text out of commits, screenshots, and public issue/PR comments.
+
+The surface uses protocol timing to show freshness and staleness without revealing private meaning to the transport.
+
+## Ambient Interaction
+
+- `Seen` sends a small acknowledgement ripple without changing the color.
+- `Motion` makes the next freehand stroke an animated doodle. The animation is part of the encrypted shared stroke.
+- `Play` nudges the shared companion on both screens.
+- `Shelf` dims the controls, applies subtle anti-burn-in drift, and lets the surface behave more like an object than an app.
+- The ambient memory list is local-only. It keeps a small private timeline of colors, ink, seen pulses, and play pulses on that device.
 
 ## Pinning Full-Screen
 
@@ -46,10 +61,10 @@ Where supported, Signal requests the Screen Wake Lock API and shows whether the 
 
 ## Transport Notes
 
-Signal publishes the latest state as a retained MQTT message to multiple public brokers:
+Signal publishes the latest state as a retained MQTT message to multiple public brokers, and publishes transient encrypted events for presence, seen pulses, and play pulses:
 
 - `broker.hivemq.com`
 - `broker.emqx.io`
 - `test.mosquitto.org`
 
-Using several relays gives fast live propagation and a retained latest state without running a backend. The tradeoff is that these are public best-effort brokers, not private infrastructure with an SLA. The relays see the derived room topic and encrypted bytes, not the room secret or plaintext legend/state.
+Using several relays gives fast live propagation and a retained latest state without running a backend. The tradeoff is that these are public best-effort brokers, not private infrastructure with an SLA. The relays see the derived room topic and encrypted bytes, not the room secret, plaintext state, protocol labels, or local memory.

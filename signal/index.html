@@ -15,7 +15,11 @@
 </head>
 <body>
 <main class="surface" id="surface">
+  <div class="time-glow" id="timeGlow"></div>
+  <div class="freshness-aura" id="freshnessAura"></div>
+  <div class="night-shade" id="nightShade"></div>
   <canvas id="inkCanvas" aria-label="Shared drawing layer"></canvas>
+  <canvas id="companionCanvas" aria-label="Shared companion layer"></canvas>
 
   <header class="topline" id="topline">
     <a class="mark" href="../index.html" aria-label="Back to Scope">Scope / Signal</a>
@@ -27,10 +31,23 @@
   </header>
 
   <div class="pulse hidden" id="pulse">Updated</div>
+  <div class="seen-ripple hidden" id="seenRipple">Seen</div>
+
+  <section class="ambient-panel" id="ambientPanel" aria-live="polite">
+    <div class="ambient-main" id="protocolName">Signal</div>
+    <div class="ambient-meta">
+      <span id="freshnessText">fresh</span>
+      <span id="partnerText">partner waiting</span>
+      <span id="remoteTimeText">there --:--</span>
+    </div>
+  </section>
 
   <nav class="tray" id="tray" aria-label="Signal controls">
     <div class="palette" id="palette" aria-label="Private color legend"></div>
+    <button class="tool" id="seenButton" type="button">Seen</button>
     <button class="tool" id="drawToggle" type="button" aria-pressed="false">Draw</button>
+    <button class="tool" id="motionToggle" type="button" aria-pressed="false">Motion</button>
+    <button class="tool" id="playButton" type="button">Play</button>
     <label class="ink-picker" title="Ink color">
       <span>Ink</span>
       <input id="inkColor" type="color" value="#ffffff" aria-label="Ink color">
@@ -44,6 +61,7 @@
     <button class="tool" id="shareRoom" type="button">Share</button>
     <button class="tool" id="openSettings" type="button">Room</button>
     <button class="tool" id="wakeToggle" type="button" aria-pressed="false" title="Keep screen awake">Awake</button>
+    <button class="tool" id="shelfToggle" type="button" aria-pressed="false">Shelf</button>
   </nav>
 
   <div class="shade hidden" id="settingsShade"></div>
@@ -73,6 +91,12 @@
       <button class="ghost" id="newRoom" type="button">New Room</button>
     </div>
     <div class="legend-editor" id="legendEditor"></div>
+
+    <div class="settings-head compact">
+      <h2>Ambient Memory</h2>
+      <button class="ghost" id="clearMemory" type="button">Clear</button>
+    </div>
+    <div class="memory-list" id="memoryList"></div>
 
     <button class="done" id="doneSettings" type="button">Done</button>
   </section>
