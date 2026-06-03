@@ -7,19 +7,20 @@ A small suite of tools that do real work without a server. Every one of them run
 ## The tools
 
 - **Beam** — send a file straight to another device. Two browsers open a direct, encrypted WebRTC connection by trading one short code each (by text, email, or over the phone). After that, files and chat travel machine to machine. No upload, no account, no server-imposed size cap. An optional passphrase adds AES-GCM on top of the transport's built-in DTLS.
+- **Signal** — a real-time ambient color and drawing surface for two devices. Both devices open the same room URL; state is encrypted client-side from the URL fragment and retained on public MQTT relays so a freshly opened or waking screen catches up to the current color and ink.
 - **Convert** (was DocScope) — drop a PDF, DOCX, EPUB, RTF, or scanned image and get clean, correctly ordered text. Born-digital extraction is instant and lossless; scans fall back to in-browser OCR. Export to text, Markdown, RTF, or searchable PDF.
 - **Clean** (was MetaScope) — see what a photo or PDF is carrying (GPS, camera serial, timestamps, editing software, hidden thumbnails) and strip all of it before you share.
 - **Depth** (was DepthScope) — a monocular depth model runs on your GPU and turns a flat photo into an orbitable 3D relief you can light and record.
 
 ## Why client-side
 
-GitHub Pages is static hosting. It cannot run a server. That constraint is the whole design, not a workaround:
+GitHub Pages is static hosting. It cannot run a server. That constraint is the whole design, not a workaround. For the file and processing tools:
 
 - **Private by construction.** Your files never travel, so there is nothing to intercept, log, or leak.
 - **Free and scalable.** No backend to pay for or to fall over under load.
 - **Offline once loaded.** The page keeps working with the network off.
 
-The honest trade-offs: heavy jobs (OCR, depth inference) lean on your own hardware, and Beam's peer-to-peer connection can fail on the strictest corporate or carrier networks, because there is deliberately no relay server in the middle to fall back on.
+Signal makes a different trade: it uses public MQTT relays because persistent, wake-resilient presence needs a rendezvous and retained current state. The state is encrypted in the browser, and private color meanings are local-only. The honest trade-offs: heavy jobs (OCR, depth inference) lean on your own hardware; Beam's peer-to-peer connection can fail on the strictest corporate or carrier networks because there is deliberately no relay server in the middle; Signal's public relays are best-effort infrastructure rather than a backend you control.
 
 ## Layout
 
@@ -32,6 +33,10 @@ scope/
 │   ├── beam.js       transport core (BeamPeer)
 │   ├── ui.js         DOM wiring
 │   └── selftest.html in-page byte-integrity test
+├── signal/           Signal — encrypted ambient color/drawing surface
+│   ├── index.html
+│   ├── app.js        room setup, crypto, MQTT sync, canvas drawing
+│   └── README.md     room URL, legend, and pinning notes
 ├── convert/          document to text (own css/js)
 ├── clean/            metadata reveal + scrub (own css/js)
 ├── depth/            photo to 3D (own css/js)

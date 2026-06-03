@@ -3,14 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Scope — private tools that run entirely in your browser</title>
-<meta name="description" content="A small suite of tools that do real work without a server. Send files device to device, strip metadata, turn a photo into 3D, convert documents to text. Your data never leaves your machine, because there is nowhere for it to go.">
+<title>Scope — private browser tools</title>
+<meta name="description" content="A small suite of browser tools: send files device to device, share an encrypted ambient signal, strip metadata, turn a photo into 3D, convert documents to text.">
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
 <nav class="suite">
   <a class="home" href="index.html">◇ Scope</a>
   <a href="beam/index.html">Beam</a>
+  <a href="signal/index.html">Signal</a>
   <a href="convert/index.html">Convert</a>
   <a href="clean/index.html">Clean</a>
   <a href="depth/index.html">Depth</a>
@@ -18,8 +19,8 @@
 
 <main>
   <section class="hero">
-    <h2>Tools with no server behind them.</h2>
-    <p>Most apps that touch your files send them somewhere first. A photo goes up to be resized, a document goes up to be converted, a transfer goes through someone's cloud. Scope is built the other way around. Every tool here runs inside the page you are reading, on your own machine. Nothing is uploaded, because there is nowhere to upload it to. That is not a privacy promise written in a policy you have to trust. It is just how the code works.</p>
+    <h2>Private tools that stay light.</h2>
+    <p>Most apps that touch your files send them somewhere first. Scope is built the other way around where it can be: conversion, cleanup, depth, and Beam's file path run in your browser instead of someone else's cloud. Signal is the exception by design: it uses public realtime relays so two distant devices can wake, reconnect, and recover the current surface, while the room payload stays encrypted from a secret in the URL fragment.</p>
   </section>
 
   <a class="tool" href="beam/index.html" style="border-color:var(--accent);background:linear-gradient(160deg,var(--panel),var(--panel2))">
@@ -30,6 +31,11 @@
   </a>
 
   <div class="grid">
+    <a class="tool" href="signal/index.html">
+      <div class="ico">●</div>
+      <h3>Signal</h3>
+      <p>A shared ambient surface for two devices. Flip the whole screen to a private color, draw on top, and the other side sees it near-instantly. The latest encrypted state is retained so a waking screen catches up immediately.</p>
+    </a>
     <a class="tool" href="convert/index.html">
       <div class="ico">◎</div>
       <h3>Convert</h3>
@@ -49,12 +55,12 @@
 
   <div class="pledge">
     <strong style="color:var(--ink)">The whole point, in one paragraph.</strong>
-    Client-side is not a limitation Scope works around. It is the feature. Because the work happens on your device, your files are private by construction (they never travel), the tools are free to run at any scale (there is no server to pay for or to overload), and they keep working offline once the page has loaded. The trade-off is honest: heavy jobs lean on your own hardware, and a peer-to-peer connection can fail on the strictest networks because there is deliberately no relay in the middle. Both are prices worth paying to keep your data yours.
+    Client-side is not a limitation Scope works around. It is the feature. For file-like work, your data is private by construction because it never travels. For presence, Signal makes a different trade: encrypted state is relayed and retained so the other screen can be far away, asleep, or freshly opened without losing the current color and ink.
   </div>
 </main>
 
 <footer class="foot">
-  <span>Scope · built by Ian Helfrich · everything runs in your browser</span>
+  <span>Scope · built by Ian Helfrich · browser-first tools</span>
   <span>Part of the <code>*-Scope</code> family</span>
 </footer>
 </body>
