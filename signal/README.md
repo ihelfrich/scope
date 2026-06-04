@@ -2,7 +2,7 @@
 
 Live app: https://ihelfrich.github.io/scope/signal/
 
-Signal is a two-device ambient surface. Both devices open the same room URL. A color change, freehand stroke, animated doodle, seen pulse, or play pulse is encrypted in the browser, published to public relays, and mirrored by the other device over WebSockets.
+Signal is a two-device ambient surface. Both devices open the same room URL. A color change, freehand stroke, shared physics object, seen pulse, or play pulse is encrypted in the browser, published to public relays, and mirrored by the other device over WebSockets.
 
 ## Room URLs
 
@@ -32,10 +32,15 @@ The surface uses protocol timing to show freshness and staleness without reveali
 ## Ambient Interaction
 
 - `Seen` sends a small acknowledgement ripple without changing the color.
-- `Motion` makes the next freehand stroke an animated doodle. The animation is part of the encrypted shared stroke.
-- `Play` nudges the shared companion on both screens.
+- `Physics` opens a shared Matter.js sandbox. Draw blobs, boxes, or circles with material presets, then use the hand tool to drag and throw them.
+- Materials change how objects behave: rubber bounces, stone is heavy, glass is slippery, feather falls slowly, and steel is dense.
+- Gravity, hardness, and weight sliders affect newly drawn objects and the live room gravity.
+- `Stick` drops a constrained ragdoll-like figure for collaborative play, building, knocking over, or dragging around.
+- `Play` nudges the shared physics world on both screens.
 - `Shelf` dims the controls, applies subtle anti-burn-in drift, and lets the surface behave more like an object than an app.
 - The ambient memory list is local-only. It keeps a small private timeline of colors, ink, seen pulses, and play pulses on that device.
+
+Physics state is part of the encrypted retained state. A freshly opened client rebuilds the current world before it starts simulating locally.
 
 ## Pinning Full-Screen
 

@@ -19,7 +19,7 @@
   <div class="freshness-aura" id="freshnessAura"></div>
   <div class="night-shade" id="nightShade"></div>
   <canvas id="inkCanvas" aria-label="Shared drawing layer"></canvas>
-  <canvas id="companionCanvas" aria-label="Shared companion layer"></canvas>
+  <canvas id="physicsCanvas" aria-label="Shared physics layer"></canvas>
 
   <header class="topline" id="topline">
     <a class="mark" href="../index.html" aria-label="Back to Scope">Scope / Signal</a>
@@ -42,26 +42,63 @@
     </div>
   </section>
 
+  <section class="physics-panel hidden" id="physicsPanel" aria-label="Physics tools">
+    <div class="physics-head">
+      <div>
+        <div class="physics-title">Physics</div>
+        <div class="physics-note" id="physicsState">Draw with mass, drag with a hand.</div>
+      </div>
+      <div class="physics-chip" id="physicsHostText">shared</div>
+    </div>
+    <div class="physics-tools">
+      <button class="tool" id="handTool" type="button" aria-pressed="false">Hand</button>
+      <button class="tool" id="blobTool" type="button" aria-pressed="true">Blob</button>
+      <button class="tool" id="boxTool" type="button" aria-pressed="false">Box</button>
+      <button class="tool" id="circleTool" type="button" aria-pressed="false">Circle</button>
+      <button class="tool" id="stickButton" type="button">Stick</button>
+      <button class="tool" id="resetPhysics" type="button">Reset</button>
+    </div>
+    <div class="physics-materials" id="physicsMaterials" aria-label="Physics materials"></div>
+    <div class="physics-sliders">
+      <label class="physics-slider">
+        <span>Gravity</span>
+        <input id="gravitySlider" type="range" min="0" max="2" step="0.05" value="1" aria-label="Gravity">
+      </label>
+      <label class="physics-slider">
+        <span>Hardness</span>
+        <input id="hardnessSlider" type="range" min="0" max="1" step="0.05" value="0.72" aria-label="Hardness">
+      </label>
+      <label class="physics-slider">
+        <span>Weight</span>
+        <input id="weightSlider" type="range" min="0.25" max="3" step="0.05" value="1" aria-label="Weight">
+      </label>
+    </div>
+  </section>
+
   <nav class="tray" id="tray" aria-label="Signal controls">
-    <div class="palette" id="palette" aria-label="Private color legend"></div>
-    <button class="tool" id="seenButton" type="button">Seen</button>
-    <button class="tool" id="drawToggle" type="button" aria-pressed="false">Draw</button>
-    <button class="tool" id="motionToggle" type="button" aria-pressed="false">Motion</button>
-    <button class="tool" id="playButton" type="button">Play</button>
-    <label class="ink-picker" title="Ink color">
-      <span>Ink</span>
-      <input id="inkColor" type="color" value="#ffffff" aria-label="Ink color">
-    </label>
-    <label class="brush" title="Brush size">
-      <span>Size</span>
-      <input id="brushSize" type="range" min="2" max="22" value="8" aria-label="Brush size">
-    </label>
-    <button class="tool" id="undoInk" type="button">Undo</button>
-    <button class="tool" id="clearInk" type="button">Clear</button>
-    <button class="tool" id="shareRoom" type="button">Share</button>
-    <button class="tool" id="openSettings" type="button">Room</button>
-    <button class="tool" id="wakeToggle" type="button" aria-pressed="false" title="Keep screen awake">Awake</button>
-    <button class="tool" id="shelfToggle" type="button" aria-pressed="false">Shelf</button>
+    <div class="tray-line tray-primary">
+      <div class="palette" id="palette" aria-label="Private color legend"></div>
+      <button class="tool" id="seenButton" type="button">Seen</button>
+      <button class="tool" id="drawToggle" type="button" aria-pressed="false">Draw</button>
+      <button class="tool" id="physicsToggle" type="button" aria-pressed="false">Physics</button>
+      <button class="tool" id="playButton" type="button">Play</button>
+      <label class="ink-picker" title="Ink color">
+        <span>Ink</span>
+        <input id="inkColor" type="color" value="#ffffff" aria-label="Ink color">
+      </label>
+      <label class="brush" title="Brush size">
+        <span>Size</span>
+        <input id="brushSize" type="range" min="2" max="22" value="8" aria-label="Brush size">
+      </label>
+    </div>
+    <div class="tray-line tray-secondary">
+      <button class="tool" id="undoInk" type="button">Undo</button>
+      <button class="tool" id="clearInk" type="button">Clear</button>
+      <button class="tool" id="shareRoom" type="button">Share</button>
+      <button class="tool" id="openSettings" type="button">Room</button>
+      <button class="tool" id="wakeToggle" type="button" aria-pressed="false" title="Keep screen awake">Awake</button>
+      <button class="tool" id="shelfToggle" type="button" aria-pressed="false">Shelf</button>
+    </div>
   </nav>
 
   <div class="shade hidden" id="settingsShade"></div>
@@ -103,6 +140,7 @@
 </main>
 
 <script src="vendor/mqtt.min.js"></script>
+<script src="vendor/matter.min.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
