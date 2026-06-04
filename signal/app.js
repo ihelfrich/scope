@@ -533,6 +533,7 @@
   }
 
   function onBusStatus(event) {
+    const previousRelays = connectedRelays;
     connectedRelays = event.detail.connected;
     if (connectedRelays > 1) {
       setStatus("Live", "on", connectedRelays + " relays");
@@ -544,6 +545,7 @@
       setStatus("Reconnecting", "off", roomId.slice(0, 8));
     }
     if (connectedRelays > 0 && pendingLocal) schedulePublish(true);
+    if (connectedRelays > previousRelays && state.updatedAt) schedulePublish(false);
     if (connectedRelays > 0) publishHeartbeat();
   }
 
