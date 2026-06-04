@@ -46,13 +46,15 @@
     <div class="physics-head">
       <div>
         <div class="physics-title">Physics</div>
-        <div class="physics-note" id="physicsState">Draw with mass, drag with a hand.</div>
+        <div class="physics-note" id="physicsState">Pull back and release to throw. Tap Castle to build.</div>
       </div>
       <div class="physics-chip" id="physicsHostText">shared</div>
     </div>
     <div class="physics-tools">
+      <button class="tool" id="throwTool" type="button" aria-pressed="true">Throw</button>
       <button class="tool" id="handTool" type="button" aria-pressed="false">Hand</button>
-      <button class="tool" id="blobTool" type="button" aria-pressed="true">Blob</button>
+      <button class="tool" id="castleButton" type="button">Castle</button>
+      <button class="tool" id="blobTool" type="button" aria-pressed="false">Blob</button>
       <button class="tool" id="boxTool" type="button" aria-pressed="false">Box</button>
       <button class="tool" id="circleTool" type="button" aria-pressed="false">Circle</button>
       <button class="tool" id="stickButton" type="button">Stick</button>

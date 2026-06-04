@@ -32,6 +32,11 @@
     feather: { label: "Feather", density: 0.18, restitution: 0.36, friction: 0.18, frictionAir: 0.08 },
     steel: { label: "Steel", density: 2.4, restitution: 0.05, friction: 0.22, frictionAir: 0.008 }
   };
+  const PHYSICS_LIVE_MS = 80;       // live transform-stream cadence for moving owned bodies
+  const PHYSICS_SETTLE_MS = 1100;   // low-rate retained snapshot cadence while bodies move
+  const PHYSICS_MOVE_EPS = 0.12;    // speed below this counts as "at rest"
+  const THROW_SCALE = 0.16;         // pixels-of-pull-back -> launch velocity
+  const THROW_CAP = 28;             // max launch speed (capped to limit tunneling through thin blocks)
 
   const $ = (selector) => document.querySelector(selector);
   const enc = new TextEncoder();
@@ -86,10 +91,12 @@
     memoryList: $("#memoryList"),
     newRoom: $("#newRoom"),
     handTool: $("#handTool"),
+    throwTool: $("#throwTool"),
     blobTool: $("#blobTool"),
     boxTool: $("#boxTool"),
     circleTool: $("#circleTool"),
     stickButton: $("#stickButton"),
+    castleButton: $("#castleButton"),
     resetPhysics: $("#resetPhysics"),
     physicsMaterials: $("#physicsMaterials"),
     gravitySlider: $("#gravitySlider"),
@@ -109,6 +116,10 @@
   let physicsLastFrame = performance.now();
   let physicsPublishTimer = 0;
   let physicsLastPublish = 0;
+  let physicsLastLive = 0;
+  let physicsLastSettle = 0;
+  let physicsWasMoving = false;
+  let castleCount = 0;
   let applyingRemotePhysics = false;
   let roomSecret = "";
   let roomId = "";
@@ -130,7 +141,7 @@
   let mode = localStorage.getItem("scope-signal:mode") || "color";
   let inkColor = validHex(localStorage.getItem("scope-signal:ink")) || "#ffffff";
   let brushSize = clampInt(localStorage.getItem("scope-signal:brush"), 2, 22, 8);
-  let physicsTool = localStorage.getItem("scope-signal:physics-tool") || "blob";
+  let physicsTool = localStorage.getItem("scope-signal:physics-tool") || "throw";
   let physicsMaterial = localStorage.getItem("scope-signal:physics-material") || "wood";
   let physicsGravity = numberOr(localStorage.getItem("scope-signal:physics-gravity"), 1, 0, 2);
   let physicsHardness = numberOr(localStorage.getItem("scope-signal:physics-hardness"), 0.72, 0, 1);
@@ -357,6 +368,17 @@
         spawnStickFigure();
         return structuredCloneSafe(state.physics);
       },
+      castle: () => {
+        spawnCastle();
+        return state.physics.bodies.length;
+      },
+      throwBall: (fromX, fromY, pullX, pullY) => {
+        const rect = els.physicsCanvas.getBoundingClientRect();
+        const start = { x: fromX != null ? fromX : rect.width * 0.5, y: fromY != null ? fromY : rect.height * 0.7 };
+        const current = { x: start.x - (pullX != null ? pullX : 120), y: start.y - (pullY != null ? pullY : 90) };
+        launchThrow({ tool: "throw", start, current });
+        return state.physics.bodies.length;
+      },
       clear: () => {
         clearInk();
         return structuredCloneSafe(state);
@@ -435,10 +457,12 @@
       location.reload();
     });
     els.handTool.addEventListener("click", () => setPhysicsTool("hand"));
+    els.throwTool.addEventListener("click", () => setPhysicsTool("throw"));
     els.blobTool.addEventListener("click", () => setPhysicsTool("blob"));
     els.boxTool.addEventListener("click", () => setPhysicsTool("box"));
     els.circleTool.addEventListener("click", () => setPhysicsTool("circle"));
     els.stickButton.addEventListener("click", spawnStickFigure);
+    els.castleButton.addEventListener("click", spawnCastle);
     els.resetPhysics.addEventListener("click", resetPhysicsWorld);
     els.gravitySlider.addEventListener("input", () => {
       physicsGravity = numberOr(els.gravitySlider.value, 1, 0, 2);
@@ -474,9 +498,14 @@
       const shouldRepublishMerge = remoteOrigin && after !== stateFingerprint(incoming);
       state = merged;
       if (fingerprintPhysicsState(state.physics) !== beforePhysics) {
-        physicsGravity = state.physics.gravity;
-        els.gravitySlider.value = String(physicsGravity);
-        rebuildPhysicsWorldFromState();
+        if (state.physics.gravity !== physicsGravity) {
+          physicsGravity = state.physics.gravity;
+          els.gravitySlider.value = String(physicsGravity);
+          updatePhysicsGravity();
+        }
+        reconcileRemoteBodies(state.physics.bodies);
+        reconcileRemoteConstraints(state.physics.constraints);
+        updatePhysicsUi();
       }
       saveCachedState();
       applyVisualState(remoteOrigin);
@@ -499,7 +528,12 @@
   async function onBusEventMessage(event) {
     try {
       const message = await decryptEvent(event.detail.payload);
-      if (!message || message.origin === deviceId || seenEvents.has(message.id)) return;
+      if (!message || message.origin === deviceId) return;
+      if (message.type === "phys") {
+        applyLivePhysics(message);
+        return;
+      }
+      if (seenEvents.has(message.id)) return;
       rememberEvent(message.id);
       if (message.type === "presence") {
         remotePresence.set(message.origin, {
@@ -775,7 +809,6 @@
       Matter.Body.setPosition(physicsDrag.handle, point);
       Matter.Body.setVelocity(physicsDrag.handle, { x: 0, y: 0 });
       physicsDrag.dirty = true;
-      schedulePhysicsPublish(false);
       return;
     }
     if (physicsPreview) {
@@ -794,7 +827,8 @@
       finishPhysicsDrag(point);
     } else if (physicsPreview) {
       physicsPreview.current = point || physicsPreview.current;
-      commitPhysicsPreview();
+      if (physicsPreview.tool === "throw") launchThrow(physicsPreview);
+      else commitPhysicsPreview();
     }
     try { els.physicsCanvas.releasePointerCapture(event.pointerId); } catch (_) {}
     physicsPreview = null;
@@ -1133,6 +1167,7 @@
     const base = {
       id: eventId("body"),
       kind: preview.tool,
+      owner: deviceId,
       material: physicsMaterial,
       color: materialColor(physicsMaterial),
       x: normX((bounds.minX + bounds.maxX) / 2, width),
@@ -1200,6 +1235,7 @@
       const bodyState = normalizePhysicsBody({
         id: group + "-" + part.key,
         kind: part.kind,
+        owner: deviceId,
         material: "rubber",
         color: part.key === "head" ? "#f8fafc" : "#c7ff46",
         x: normX(part.x, width),
@@ -1241,6 +1277,7 @@
     const scale = 10000 / Math.max(rect.width || 1, rect.height || 1);
     const constraintState = normalizePhysicsConstraint({
       id: group + "-c-" + physicsConstraintsById.size,
+      owner: deviceId,
       bodyA: bodyA.plugin.signalId,
       bodyB: bodyB.plugin.signalId,
       length: length * scale,
@@ -1437,6 +1474,7 @@
     const points = normalizePhysicsPoints(body.points);
     return {
       id: body.id.slice(0, 80),
+      owner: String(body.owner || "").slice(0, 80),
       kind: ["blob", "box", "circle", "stick", "wall"].includes(String(body.kind)) ? String(body.kind) : "blob",
       material,
       color: validHex(body.color) || materialColor(material),
@@ -1464,6 +1502,7 @@
     if (!constraint || typeof constraint.id !== "string") return null;
     return {
       id: constraint.id.slice(0, 80),
+      owner: String(constraint.owner || "").slice(0, 80),
       bodyA: String(constraint.bodyA || "").slice(0, 80),
       bodyB: String(constraint.bodyB || "").slice(0, 80),
       length: clamp(Number(constraint.length) || 0, 0, 10000),
@@ -1537,6 +1576,291 @@
     });
   }
 
+  // Ownership-aware physics merge: keep the bodies I own (I am authoritative for
+  // them), adopt the bodies the partner owns. No winner-takes-all clobbering.
+  function mergePhysics(localPhysics, incomingPhysics) {
+    const local = normalizePhysicsState(localPhysics);
+    const incoming = normalizePhysicsState(incomingPhysics);
+    const newer = incoming.updatedAt >= local.updatedAt ? incoming : local;
+    const mineBodies = local.bodies.filter((b) => b.owner === deviceId);
+    const theirBodies = incoming.bodies.filter((b) => b.owner !== deviceId);
+    const mineConstraints = local.constraints.filter((c) => c.owner === deviceId);
+    const theirConstraints = incoming.constraints.filter((c) => c.owner !== deviceId);
+    return normalizePhysicsState({
+      v: 1,
+      gravity: newer.gravity,
+      bodies: mineBodies.concat(theirBodies).slice(-96),
+      constraints: mineConstraints.concat(theirConstraints).slice(-128),
+      updatedAt: Math.max(local.updatedAt, incoming.updatedAt),
+      seq: Math.max(local.seq, incoming.seq),
+      origin: newer.origin
+    });
+  }
+
+  // Reconcile the live engine toward a remote snapshot WITHOUT rebuilding the
+  // world. Bodies I own are never touched. Remote bodies are created, nudged, or
+  // removed in place so motion stays continuous.
+  function reconcileRemoteBodies(desiredBodies) {
+    if (!physicsWorld || !window.Matter) return;
+    applyingRemotePhysics = true;
+    const rect = els.physicsCanvas.getBoundingClientRect();
+    const width = Math.max(1, rect.width);
+    const height = Math.max(1, rect.height);
+    const desired = new Map();
+    (desiredBodies || []).forEach((meta) => {
+      if (meta && meta.owner !== deviceId) desired.set(meta.id, meta);
+    });
+    Array.from(physicsBodiesById.entries()).forEach(([id, body]) => {
+      const meta = body.plugin && body.plugin.signalBody;
+      if (!meta || meta.owner === deviceId) return;
+      if (desired.has(id)) return;
+      Array.from(physicsConstraintsById.entries()).forEach(([cid, con]) => {
+        if (con.bodyA === body || con.bodyB === body) {
+          Matter.World.remove(physicsWorld, con);
+          physicsConstraintsById.delete(cid);
+        }
+      });
+      Matter.World.remove(physicsWorld, body);
+      physicsBodiesById.delete(id);
+    });
+    desired.forEach((meta, id) => {
+      let body = physicsBodiesById.get(id);
+      if (!body) {
+        body = createMatterBody(meta);
+        if (!body) return;
+        physicsBodiesById.set(id, body);
+        Matter.World.add(physicsWorld, body);
+        return;
+      }
+      if (body.isSleeping && (Math.abs(meta.vx) + Math.abs(meta.vy) > PHYSICS_MOVE_EPS)) Matter.Sleeping.set(body, false);
+      Matter.Body.setPosition(body, { x: denormX(meta.x, width), y: denormY(meta.y, height) });
+      Matter.Body.setAngle(body, meta.angle || 0);
+      Matter.Body.setVelocity(body, { x: meta.vx || 0, y: meta.vy || 0 });
+      Matter.Body.setAngularVelocity(body, meta.av || 0);
+      const cur = body.plugin && body.plugin.signalBody;
+      if (cur) {
+        cur.color = meta.color;
+        cur.material = meta.material;
+        if (Boolean(meta.isStatic) !== Boolean(body.isStatic)) Matter.Body.setStatic(body, Boolean(meta.isStatic));
+      }
+    });
+    applyingRemotePhysics = false;
+  }
+
+  function reconcileRemoteConstraints(desiredConstraints) {
+    if (!physicsWorld || !window.Matter) return;
+    const desired = new Map();
+    (desiredConstraints || []).forEach((meta) => {
+      if (meta && meta.owner !== deviceId) desired.set(meta.id, meta);
+    });
+    Array.from(physicsConstraintsById.entries()).forEach(([id, con]) => {
+      const meta = con.plugin && con.plugin.signalConstraint;
+      if (!meta || meta.owner === deviceId) return;
+      if (desired.has(id)) return;
+      Matter.World.remove(physicsWorld, con);
+      physicsConstraintsById.delete(id);
+    });
+    desired.forEach((meta, id) => {
+      if (physicsConstraintsById.has(id)) return;
+      const con = createMatterConstraint(meta);
+      if (!con) return;
+      physicsConstraintsById.set(id, con);
+      Matter.World.add(physicsWorld, con);
+    });
+  }
+
+  // Called every animation frame. Streams my moving bodies' transforms over the
+  // fast transient channel (~12 Hz) so the partner sees smooth motion, and drops
+  // a low-rate retained snapshot so a freshly-joined client catches up.
+  function streamLivePhysics(now) {
+    if (!bus || connectedRelays <= 0 || !physicsWorld) {
+      physicsWasMoving = false;
+      return;
+    }
+    const moving = [];
+    physicsBodiesById.forEach((body) => {
+      const meta = body.plugin && body.plugin.signalBody;
+      if (!meta || meta.owner !== deviceId) return;
+      const speed = Math.abs(body.velocity.x) + Math.abs(body.velocity.y) + Math.abs(body.angularVelocity * 6);
+      if (!body.isSleeping && speed > PHYSICS_MOVE_EPS) moving.push(body);
+    });
+    if (physicsDrag && physicsDrag.body) {
+      const meta = physicsDrag.body.plugin && physicsDrag.body.plugin.signalBody;
+      if (meta && meta.owner === deviceId && moving.indexOf(physicsDrag.body) === -1) moving.push(physicsDrag.body);
+    }
+    const isMoving = moving.length > 0;
+    if (isMoving && now - physicsLastLive >= PHYSICS_LIVE_MS) {
+      physicsLastLive = now;
+      sendLivePhysics(moving);
+    }
+    if (isMoving && now - physicsLastSettle >= PHYSICS_SETTLE_MS) {
+      physicsLastSettle = now;
+      schedulePhysicsPublish(false);
+    }
+    if (!isMoving && physicsWasMoving) {
+      physicsLastSettle = now;
+      schedulePhysicsPublish(false);
+    }
+    physicsWasMoving = isMoving;
+  }
+
+  async function sendLivePhysics(bodies) {
+    if (!bus || connectedRelays <= 0 || !bodies || !bodies.length) return;
+    try {
+      const payload = await encryptEvent({ type: "phys", bodies: bodies.map(compactLiveBody).filter(Boolean) });
+      bus.publishEvent(payload);
+    } catch (_) {}
+  }
+
+  function compactLiveBody(body) {
+    const meta = body.plugin && body.plugin.signalBody;
+    if (!meta) return null;
+    const rect = els.physicsCanvas.getBoundingClientRect();
+    const width = Math.max(1, rect.width);
+    const height = Math.max(1, rect.height);
+    return {
+      i: meta.id,
+      x: normX(body.position.x, width),
+      y: normY(body.position.y, height),
+      a: roundNumber(body.angle, 3),
+      vx: roundNumber(body.velocity.x, 2),
+      vy: roundNumber(body.velocity.y, 2),
+      av: roundNumber(body.angularVelocity, 3)
+    };
+  }
+
+  function applyLivePhysics(message) {
+    if (!physicsWorld || !window.Matter) return;
+    const list = Array.isArray(message && message.bodies) ? message.bodies : [];
+    if (!list.length) return;
+    const rect = els.physicsCanvas.getBoundingClientRect();
+    const width = Math.max(1, rect.width);
+    const height = Math.max(1, rect.height);
+    list.forEach((b) => {
+      if (!b || typeof b.i !== "string") return;
+      const body = physicsBodiesById.get(b.i);
+      if (!body) return;
+      const meta = body.plugin && body.plugin.signalBody;
+      if (!meta || meta.owner === deviceId) return;
+      if (body.isSleeping) Matter.Sleeping.set(body, false);
+      Matter.Body.setPosition(body, { x: denormX(b.x, width), y: denormY(b.y, height) });
+      Matter.Body.setAngle(body, Number(b.a) || 0);
+      Matter.Body.setVelocity(body, { x: Number(b.vx) || 0, y: Number(b.vy) || 0 });
+      Matter.Body.setAngularVelocity(body, Number(b.av) || 0);
+    });
+  }
+
+  // Slingshot throw: pull back from the press point, release to launch a ball.
+  function launchThrow(preview) {
+    if (!physicsWorld || !window.Matter) return;
+    const rect = els.physicsCanvas.getBoundingClientRect();
+    const width = Math.max(1, rect.width);
+    const height = Math.max(1, rect.height);
+    const start = preview.start;
+    const current = preview.current || start;
+    let vx = (start.x - current.x) * THROW_SCALE;
+    let vy = (start.y - current.y) * THROW_SCALE;
+    const speed = Math.hypot(vx, vy);
+    if (speed < 1.2) { vx = 0; vy = 0; }
+    if (speed > THROW_CAP) { vx = (vx / speed) * THROW_CAP; vy = (vy / speed) * THROW_CAP; }
+    const material = PHYSICS_MATERIALS[physicsMaterial] || PHYSICS_MATERIALS.wood;
+    const radius = clamp(13 + physicsWeight * 6, 11, 30);
+    const bodyState = normalizePhysicsBody({
+      id: eventId("ball"),
+      owner: deviceId,
+      kind: "circle",
+      material: physicsMaterial,
+      color: materialColor(physicsMaterial),
+      x: normX(start.x, width),
+      y: normY(start.y, height),
+      angle: 0,
+      r: normScale(radius, width, height),
+      w: normX(radius * 2, width),
+      h: normY(radius * 2, height),
+      vx: roundNumber(vx, 3),
+      vy: roundNumber(vy, 3),
+      av: roundNumber((Math.random() - 0.5) * 0.4, 3),
+      density: roundNumber(0.001 * material.density * physicsWeight, 5),
+      restitution: roundNumber(clamp(material.restitution + (1 - physicsHardness) * 0.22, 0, 1), 3),
+      friction: material.friction,
+      frictionAir: material.frictionAir,
+      isStatic: false,
+      group: "",
+      label: "throw",
+      points: []
+    });
+    const body = createMatterBody(bodyState);
+    if (!body) return;
+    physicsBodiesById.set(bodyState.id, body);
+    Matter.World.add(physicsWorld, body);
+    state.physics.bodies.push(bodyState);
+    state.physics.bodies = state.physics.bodies.slice(-96);
+    physicsLastLive = 0;
+    recordMemory("play", state.bg, "you");
+    markPhysicsChange(true);
+  }
+
+  // Drop a little tower to knock down. Alternating sides so two presses make two
+  // facing castles ("throw rocks at each other's castles").
+  function spawnCastle() {
+    if (!physicsWorld || !window.Matter) return;
+    const rect = els.physicsCanvas.getBoundingClientRect();
+    const width = Math.max(1, rect.width);
+    const height = Math.max(1, rect.height);
+    // Side is chosen from the SHARED world (count of distinct castles already
+    // standing), not a local counter, so two devices land on opposite sides and
+    // end up facing each other regardless of who taps first.
+    const existingCastles = new Set();
+    (state.physics.bodies || []).forEach((b) => {
+      if (b && typeof b.group === "string" && b.group.indexOf("castle-") === 0) existingCastles.add(b.group);
+    });
+    const side = (existingCastles.size % 2 === 0) ? 0.26 : 0.74;
+    castleCount += 1;
+    const groupId = "castle-" + eventId("c");
+    const cx = width * side;
+    const blockW = clamp(width * 0.06, 30, 58);
+    const blockH = clamp(height * 0.045, 20, 40);
+    const gap = 3;
+    const baseY = height - 30;
+    const rowsLayout = [3, 3, 2, 1];
+    rowsLayout.forEach((cols, row) => {
+      for (let col = 0; col < cols; col += 1) {
+        const px = cx + (col - (cols - 1) / 2) * (blockW + gap);
+        const py = baseY - row * (blockH + gap) - blockH / 2;
+        const materialName = row < 2 ? "stone" : "wood";
+        const material = PHYSICS_MATERIALS[materialName];
+        const bodyState = normalizePhysicsBody({
+          id: eventId("castle"),
+          owner: deviceId,
+          kind: "box",
+          material: materialName,
+          color: materialColor(materialName),
+          x: normX(px, width),
+          y: normY(py, height),
+          angle: 0,
+          w: normX(blockW, width),
+          h: normY(blockH, height),
+          r: 0,
+          density: roundNumber(0.001 * material.density * 1.1, 5),
+          restitution: 0.04,
+          friction: 0.95,
+          frictionAir: material.frictionAir,
+          isStatic: false,
+          group: groupId,
+          label: "castle",
+          points: []
+        });
+        const body = createMatterBody(bodyState);
+        if (!body) continue;
+        physicsBodiesById.set(bodyState.id, body);
+        Matter.World.add(physicsWorld, body);
+        state.physics.bodies.push(bodyState);
+      }
+    });
+    state.physics.bodies = state.physics.bodies.slice(-96);
+    markPhysicsChange(true);
+  }
+
   function compactState(value) {
     return {
       v: 1,
@@ -1583,7 +1907,7 @@
       updatedAt: winner.updatedAt || 0,
       seq: winner.seq || 0,
       origin: winner.origin || "",
-      physics: normalizePhysicsState(winner.physics)
+      physics: mergePhysics(local.physics, incoming.physics)
     };
     pruneState(merged);
     return merged;
@@ -1764,7 +2088,7 @@
       if (physicsEngine) {
         Matter.Engine.update(physicsEngine, delta);
         syncPhysicsBodiesFromEngine();
-        if (shouldPublishPhysicsSnapshot()) schedulePhysicsPublish(false);
+        streamLivePhysics(now);
       }
       renderInk();
       renderPhysics();
@@ -1855,6 +2179,40 @@
       const w = Math.abs(preview.current.x - preview.start.x);
       const h = Math.abs(preview.current.y - preview.start.y);
       roundRect(physicsCtx, x, y, Math.max(16, w), Math.max(16, h), 6);
+      physicsCtx.fill();
+      physicsCtx.stroke();
+    } else if (preview.tool === "throw") {
+      const start = preview.start;
+      const current = preview.current || start;
+      const pullX = start.x - current.x;
+      const pullY = start.y - current.y;
+      const pull = Math.hypot(pullX, pullY);
+      const radius = clamp(13 + physicsWeight * 6, 11, 30);
+      // sling band from the pull point to the projectile
+      physicsCtx.save();
+      physicsCtx.setLineDash([6, 6]);
+      physicsCtx.strokeStyle = "rgba(255,255,255,.45)";
+      physicsCtx.beginPath();
+      physicsCtx.moveTo(current.x, current.y);
+      physicsCtx.lineTo(start.x, start.y);
+      physicsCtx.stroke();
+      physicsCtx.restore();
+      // launch aim line in the direction the ball will fly
+      if (pull > 6) {
+        const aim = Math.min(1, pull / 220);
+        physicsCtx.strokeStyle = mixWithWhite(material, 0.55);
+        physicsCtx.lineWidth = 2 + aim * 3;
+        physicsCtx.beginPath();
+        physicsCtx.moveTo(start.x, start.y);
+        physicsCtx.lineTo(start.x + pullX * 0.9, start.y + pullY * 0.9);
+        physicsCtx.stroke();
+      }
+      // the projectile itself, resting at the press point
+      physicsCtx.lineWidth = 2;
+      physicsCtx.fillStyle = hexWithAlpha(material, 0.5);
+      physicsCtx.strokeStyle = mixWithWhite(material, 0.4);
+      physicsCtx.beginPath();
+      physicsCtx.arc(start.x, start.y, radius, 0, Math.PI * 2);
       physicsCtx.fill();
       physicsCtx.stroke();
     } else {
@@ -2023,9 +2381,10 @@
   }
 
   function setPhysicsTool(tool, silent) {
-    const next = tool === "hand" || tool === "box" || tool === "circle" ? tool : "blob";
+    const next = ["hand", "throw", "box", "circle", "blob"].includes(tool) ? tool : "throw";
     physicsTool = next;
     localStorage.setItem("scope-signal:physics-tool", physicsTool);
+    els.throwTool.setAttribute("aria-pressed", physicsTool === "throw" ? "true" : "false");
     els.handTool.setAttribute("aria-pressed", physicsTool === "hand" ? "true" : "false");
     els.blobTool.setAttribute("aria-pressed", physicsTool === "blob" ? "true" : "false");
     els.boxTool.setAttribute("aria-pressed", physicsTool === "box" ? "true" : "false");
@@ -2062,10 +2421,12 @@
     if (!els.physicsState) return;
     const count = state.physics && state.physics.bodies ? state.physics.bodies.length : 0;
     const material = PHYSICS_MATERIALS[physicsMaterial] || PHYSICS_MATERIALS.wood;
-    const verb = physicsTool === "hand" ? "Drag" : physicsTool === "box" ? "Box" : physicsTool === "circle" ? "Circle" : "Blob";
+    const verb = physicsTool === "hand" ? "Drag" : physicsTool === "throw" ? "Throw" : physicsTool === "box" ? "Box" : physicsTool === "circle" ? "Circle" : "Blob";
     els.physicsState.textContent = count
       ? verb + " · " + count + " bodies · " + material.label
-      : verb + " with mass, drag with a hand.";
+      : physicsTool === "throw"
+        ? "Pull back and release to throw. Tap Castle to build."
+        : verb + " with mass, drag with a hand.";
     if (els.physicsHostText) {
       els.physicsHostText.textContent = physicsEngine ? "gravity " + physicsGravity.toFixed(2) : "loading";
     }

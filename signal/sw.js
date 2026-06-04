@@ -1,4 +1,4 @@
-const CACHE = "scope-signal-v2";
+const CACHE = "scope-signal-v3";
 const ASSETS = [
   "./",
   "./index.html",
