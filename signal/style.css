@@ -458,6 +458,7 @@ button{border:0}
   bottom:calc(env(safe-area-inset-bottom,0px) + 16px);
   width:min(440px,calc(100vw - 32px));
   max-height:calc(100vh - 32px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));
+  max-height:calc(100dvh - 32px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));
   overflow:auto;
   border:1px solid var(--ui-line);
   border-radius:20px;
@@ -603,10 +604,16 @@ button{border:0}
   .physics-panel{
     left:8px;
     right:8px;
-    bottom:calc(env(safe-area-inset-bottom,0px) + 236px);
+    bottom:calc(env(safe-area-inset-bottom,0px) + 214px);
     width:calc(100vw - 16px);
-    max-height:calc(100vh - env(safe-area-inset-bottom,0px) - 310px);
+    /* Floor at 200px so a short landscape viewport can't collapse the panel,
+       cap at ~56% of the dynamic viewport so it never buries the play area. */
+    max-height:max(200px, min(56dvh, calc(100dvh - env(safe-area-inset-bottom,0px) - 296px)));
+    padding:12px 12px 10px;
+    gap:8px;
     overflow:auto;
+    overscroll-behavior:contain;
+    -webkit-overflow-scrolling:touch;
     transform:translateY(0);
   }
   .tray{
@@ -614,6 +621,10 @@ button{border:0}
     right:8px;
     bottom:calc(env(safe-area-inset-bottom,0px) + 8px);
     border-radius:16px;
+    max-height:42dvh;
+    overflow:auto;
+    overscroll-behavior:contain;
+    -webkit-overflow-scrolling:touch;
   }
   .tool,.ink-picker{min-height:38px;padding:0 8px;justify-content:center;flex:1 1 calc(25% - 8px)}
   .ink-picker span{display:none}
@@ -621,6 +632,40 @@ button{border:0}
   .ambient-main{font-size:20px}
   .ambient-meta{font-size:11px}
   .settings{right:8px;bottom:8px;width:calc(100vw - 16px)}
+}
+@media(max-height:520px) and (orientation:landscape){
+  /* Landscape phones: vertical space is the constraint, not width, so the
+     max-width:540 rules never fire here. Dock the controls tightly and let the
+     panel scroll so it can never bury the play area or overlap the tray. */
+  .ambient-panel{display:none}
+  .physics-panel{
+    left:8px;
+    right:8px;
+    width:auto;
+    bottom:calc(env(safe-area-inset-bottom,0px) + 130px);
+    max-height:max(132px, calc(100dvh - 176px));
+    padding:9px 12px;
+    gap:6px;
+    overflow:auto;
+    overscroll-behavior:contain;
+    -webkit-overflow-scrolling:touch;
+    transform:translateY(0);
+  }
+  .physics-note{display:none}
+  .tray{
+    left:8px;
+    right:8px;
+    bottom:calc(env(safe-area-inset-bottom,0px) + 6px);
+    border-radius:14px;
+    padding:8px;
+    gap:6px;
+    max-height:118px;
+    overflow:auto;
+    overscroll-behavior:contain;
+    -webkit-overflow-scrolling:touch;
+  }
+  .tray-line{gap:6px}
+  .tool,.ink-picker{min-height:32px;flex:0 0 auto}
 }
 @media(prefers-reduced-motion:reduce){
   .surface,.tray{transition:none}

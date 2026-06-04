@@ -121,6 +121,10 @@
   let physicsWasMoving = false;
   let castleCount = 0;
   let applyingRemotePhysics = false;
+  let physicsViewW = 0;
+  let physicsViewH = 0;
+  let resizeRafId = 0;
+  let resizeSettleTimer = 0;
   let roomSecret = "";
   let roomId = "";
   let stateTopic = "";
@@ -387,8 +391,12 @@
   }
 
   function bindUi() {
-    window.addEventListener("resize", resizeCanvas);
-    if (window.visualViewport) window.visualViewport.addEventListener("resize", resizeCanvas);
+    window.addEventListener("resize", scheduleResize);
+    window.addEventListener("orientationchange", () => scheduleResize(true));
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", scheduleResize);
+      window.visualViewport.addEventListener("scroll", scheduleResize);
+    }
     window.addEventListener("online", () => {
       if (bus) bus.reconnectNow();
       if (pendingLocal) schedulePublish(true);
@@ -1796,6 +1804,7 @@
     state.physics.bodies.push(bodyState);
     state.physics.bodies = state.physics.bodies.slice(-96);
     physicsLastLive = 0;
+    if (navigator.vibrate && speed > 1.2) navigator.vibrate(Math.min(30, Math.round(8 + speed)));
     recordMemory("play", state.bg, "you");
     markPhysicsChange(true);
   }
@@ -2307,24 +2316,73 @@
     context.closePath();
   }
 
+  // Coalesce the storm of resize/scroll/orientation events into one layout pass
+  // per frame, then re-fire once after the viewport settles (iOS reports the
+  // final size late after a URL-bar collapse or an orientation flip).
+  function scheduleResize(force) {
+    if (resizeRafId) cancelAnimationFrame(resizeRafId);
+    resizeRafId = requestAnimationFrame(() => {
+      resizeRafId = 0;
+      resizeCanvas();
+    });
+    if (resizeSettleTimer) clearTimeout(resizeSettleTimer);
+    resizeSettleTimer = window.setTimeout(() => {
+      resizeSettleTimer = 0;
+      resizeCanvas();
+    }, force === true ? 340 : 180);
+  }
+
   function resizeCanvas() {
     const rect = els.surface.getBoundingClientRect();
+    const width = Math.max(1, rect.width);
+    const height = Math.max(1, rect.height);
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-    els.canvas.width = Math.max(1, Math.round(rect.width * dpr));
-    els.canvas.height = Math.max(1, Math.round(rect.height * dpr));
-    els.physicsCanvas.width = Math.max(1, Math.round(rect.width * dpr));
-    els.physicsCanvas.height = Math.max(1, Math.round(rect.height * dpr));
-    els.canvas.style.width = rect.width + "px";
-    els.canvas.style.height = rect.height + "px";
-    els.physicsCanvas.style.width = rect.width + "px";
-    els.physicsCanvas.style.height = rect.height + "px";
+    els.canvas.width = Math.max(1, Math.round(width * dpr));
+    els.canvas.height = Math.max(1, Math.round(height * dpr));
+    els.physicsCanvas.width = Math.max(1, Math.round(width * dpr));
+    els.physicsCanvas.height = Math.max(1, Math.round(height * dpr));
+    els.canvas.style.width = width + "px";
+    els.canvas.style.height = height + "px";
+    els.physicsCanvas.style.width = width + "px";
+    els.physicsCanvas.style.height = height + "px";
     ctx = els.canvas.getContext("2d", { alpha: true });
     physicsCtx = els.physicsCanvas.getContext("2d", { alpha: true });
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     physicsCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    resizePhysicsWorld(rect.width, rect.height);
+    remapPhysicsToViewport(width, height);
+    resizePhysicsWorld(width, height);
+    physicsViewW = width;
+    physicsViewH = height;
     renderInk();
     renderPhysics();
+  }
+
+  // Ink and the shared physics snapshot are stored in normalized 0-10000 space,
+  // so strokes reflow for free. Live Matter bodies hold absolute pixels, though,
+  // so when the surface changes size (rotate, URL-bar, desktop drag) we scale
+  // every body's position into the new box. Without this a rotate leaves the
+  // castle and balls stranded off-screen.
+  function remapPhysicsToViewport(width, height) {
+    if (!physicsWorld || !window.Matter) return;
+    if (!(physicsViewW > 0 && physicsViewH > 0)) return;
+    const sx = width / physicsViewW;
+    const sy = height / physicsViewH;
+    if (Math.abs(sx - 1) < 0.002 && Math.abs(sy - 1) < 0.002) return;
+    physicsBodiesById.forEach((body) => {
+      Matter.Body.setPosition(body, { x: body.position.x * sx, y: body.position.y * sy });
+    });
+    if (physicsDrag && physicsDrag.handle && physicsDrag.target) {
+      physicsDrag.target = { x: physicsDrag.target.x * sx, y: physicsDrag.target.y * sy };
+      Matter.Body.setPosition(physicsDrag.handle, physicsDrag.target);
+    }
+    if (physicsPreview) {
+      ["start", "current"].forEach((k) => {
+        if (physicsPreview[k]) physicsPreview[k] = { x: physicsPreview[k].x * sx, y: physicsPreview[k].y * sy };
+      });
+      if (Array.isArray(physicsPreview.points)) {
+        physicsPreview.points = physicsPreview.points.map((p) => ({ x: p.x * sx, y: p.y * sy }));
+      }
+    }
   }
 
   function openSettings() {
