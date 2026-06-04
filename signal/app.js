@@ -24,6 +24,14 @@
   const HEARTBEAT_MS = 10000;
   const PRESENCE_STALE_MS = 45000;
   const MEMORY_MAX = 40;
+  const PHYSICS_MATERIALS = {
+    rubber: { label: "Rubber", density: 0.7, restitution: 0.92, friction: 0.86, frictionAir: 0.03 },
+    wood: { label: "Wood", density: 1, restitution: 0.24, friction: 0.72, frictionAir: 0.015 },
+    stone: { label: "Stone", density: 1.7, restitution: 0.08, friction: 0.94, frictionAir: 0.01 },
+    glass: { label: "Glass", density: 0.9, restitution: 0.16, friction: 0.42, frictionAir: 0.012 },
+    feather: { label: "Feather", density: 0.18, restitution: 0.36, friction: 0.18, frictionAir: 0.08 },
+    steel: { label: "Steel", density: 2.4, restitution: 0.05, friction: 0.22, frictionAir: 0.008 }
+  };
 
   const $ = (selector) => document.querySelector(selector);
   const enc = new TextEncoder();
@@ -35,13 +43,16 @@
     freshnessAura: $("#freshnessAura"),
     nightShade: $("#nightShade"),
     canvas: $("#inkCanvas"),
-    companionCanvas: $("#companionCanvas"),
+    physicsCanvas: $("#physicsCanvas"),
     theme: $("#themeColor"),
     ambientPanel: $("#ambientPanel"),
     protocolName: $("#protocolName"),
     freshnessText: $("#freshnessText"),
     partnerText: $("#partnerText"),
     remoteTimeText: $("#remoteTimeText"),
+    physicsPanel: $("#physicsPanel"),
+    physicsHostText: $("#physicsHostText"),
+    physicsState: $("#physicsState"),
     palette: $("#palette"),
     tray: $("#tray"),
     statusDot: $("#statusDot"),
@@ -51,7 +62,7 @@
     seenRipple: $("#seenRipple"),
     seenButton: $("#seenButton"),
     drawToggle: $("#drawToggle"),
-    motionToggle: $("#motionToggle"),
+    physicsToggle: $("#physicsToggle"),
     playButton: $("#playButton"),
     inkColor: $("#inkColor"),
     brushSize: $("#brushSize"),
@@ -73,11 +84,32 @@
     legendEditor: $("#legendEditor"),
     clearMemory: $("#clearMemory"),
     memoryList: $("#memoryList"),
-    newRoom: $("#newRoom")
+    newRoom: $("#newRoom"),
+    handTool: $("#handTool"),
+    blobTool: $("#blobTool"),
+    boxTool: $("#boxTool"),
+    circleTool: $("#circleTool"),
+    stickButton: $("#stickButton"),
+    resetPhysics: $("#resetPhysics"),
+    physicsMaterials: $("#physicsMaterials"),
+    gravitySlider: $("#gravitySlider"),
+    hardnessSlider: $("#hardnessSlider"),
+    weightSlider: $("#weightSlider")
   };
 
   let ctx = null;
-  let companionCtx = null;
+  let physicsCtx = null;
+  let physicsEngine = null;
+  let physicsWorld = null;
+  let physicsWalls = [];
+  let physicsBodiesById = new Map();
+  let physicsConstraintsById = new Map();
+  let physicsPreview = null;
+  let physicsDrag = null;
+  let physicsLastFrame = performance.now();
+  let physicsPublishTimer = 0;
+  let physicsLastPublish = 0;
+  let applyingRemotePhysics = false;
   let roomSecret = "";
   let roomId = "";
   let stateTopic = "";
@@ -96,9 +128,14 @@
   let shelfMode = localStorage.getItem("scope-signal:shelf") === "on";
   let currentStroke = null;
   let mode = localStorage.getItem("scope-signal:mode") || "color";
-  let motionInk = localStorage.getItem("scope-signal:motion") === "on";
   let inkColor = validHex(localStorage.getItem("scope-signal:ink")) || "#ffffff";
   let brushSize = clampInt(localStorage.getItem("scope-signal:brush"), 2, 22, 8);
+  let physicsTool = localStorage.getItem("scope-signal:physics-tool") || "blob";
+  let physicsMaterial = localStorage.getItem("scope-signal:physics-material") || "wood";
+  let physicsGravity = numberOr(localStorage.getItem("scope-signal:physics-gravity"), 1, 0, 2);
+  let physicsHardness = numberOr(localStorage.getItem("scope-signal:physics-hardness"), 0.72, 0, 1);
+  let physicsWeight = numberOr(localStorage.getItem("scope-signal:physics-weight"), 1, 0.25, 3);
+  let physicsPointerId = null;
   const deviceId = getOrCreateDeviceId();
 
   let state = {
@@ -109,13 +146,12 @@
     clearAt: 0,
     updatedAt: 0,
     seq: 0,
-    origin: ""
+    origin: "",
+    physics: defaultPhysicsState()
   };
   let legend = DEFAULT_LEGEND.slice();
   let memory = [];
   let animationFrame = 0;
-  let companionEnergy = 0.35;
-  let companionMood = "calm";
   const remotePresence = new Map();
   const seenEvents = new Set();
 
@@ -252,20 +288,24 @@
     state = normalizeState(state);
 
     ctx = els.canvas.getContext("2d", { alpha: true });
-    companionCtx = els.companionCanvas.getContext("2d", { alpha: true });
+    physicsCtx = els.physicsCanvas.getContext("2d", { alpha: true });
     els.inkColor.value = inkColor;
     els.brushSize.value = String(brushSize);
     els.roomLink.value = roomUrl();
+    els.gravitySlider.value = String(physicsGravity);
+    els.hardnessSlider.value = String(physicsHardness);
+    els.weightSlider.value = String(physicsWeight);
 
     bindUi();
     setMode(mode);
-    setMotionInk(motionInk);
     setShelfMode(shelfMode);
     resizeCanvas();
     applyVisualState(false);
     renderLegend();
+    renderPhysicsMaterials();
     renderLegendEditor();
     renderMemory();
+    initPhysicsWorld();
     updateAmbientUi();
     setStatus("Connecting", "partial", roomId.slice(0, 8));
     bumpTray();
@@ -290,6 +330,7 @@
       wake: () => ({ wanted: wakeWanted, active: Boolean(wakeLock), supported: wakeSupported() }),
       presence: () => Array.from(remotePresence.values()).map((item) => ({ ...item })),
       memory: () => structuredCloneSafe(memory),
+      physics: () => structuredCloneSafe(state.physics),
       setColor: (color) => {
         setBackground(color);
         return structuredCloneSafe(state);
@@ -300,9 +341,9 @@
         setShelfMode(Boolean(on));
         return shelfMode;
       },
-      motion: (on) => {
-        setMotionInk(Boolean(on));
-        return motionInk;
+      physicsTool: (tool) => {
+        setPhysicsTool(tool);
+        return physicsTool;
       },
       drawStroke: (points, color) => {
         const stroke = makeStroke(color || inkColor, brushSize);
@@ -311,6 +352,10 @@
         state.strokes.push(stroke);
         markLocalChange(true);
         return stroke.id;
+      },
+      spawnStick: () => {
+        spawnStickFigure();
+        return structuredCloneSafe(state.physics);
       },
       clear: () => {
         clearInk();
@@ -347,9 +392,14 @@
     els.canvas.addEventListener("pointerup", onPointerUp);
     els.canvas.addEventListener("pointercancel", onPointerUp);
     els.canvas.addEventListener("click", () => bumpTray());
+    els.physicsCanvas.addEventListener("pointerdown", onPhysicsPointerDown);
+    els.physicsCanvas.addEventListener("pointermove", onPhysicsPointerMove);
+    els.physicsCanvas.addEventListener("pointerup", onPhysicsPointerUp);
+    els.physicsCanvas.addEventListener("pointercancel", onPhysicsPointerUp);
+    els.physicsCanvas.addEventListener("pointerleave", onPhysicsPointerUp);
 
     els.drawToggle.addEventListener("click", () => setMode(mode === "draw" ? "color" : "draw"));
-    els.motionToggle.addEventListener("click", () => setMotionInk(!motionInk));
+    els.physicsToggle.addEventListener("click", () => setMode(mode === "physics" ? "color" : "physics"));
     els.playButton.addEventListener("click", sendPlayPulse);
     els.seenButton.addEventListener("click", sendSeenPulse);
     els.inkColor.addEventListener("input", () => {
@@ -384,6 +434,29 @@
       location.href = url.href;
       location.reload();
     });
+    els.handTool.addEventListener("click", () => setPhysicsTool("hand"));
+    els.blobTool.addEventListener("click", () => setPhysicsTool("blob"));
+    els.boxTool.addEventListener("click", () => setPhysicsTool("box"));
+    els.circleTool.addEventListener("click", () => setPhysicsTool("circle"));
+    els.stickButton.addEventListener("click", spawnStickFigure);
+    els.resetPhysics.addEventListener("click", resetPhysicsWorld);
+    els.gravitySlider.addEventListener("input", () => {
+      physicsGravity = numberOr(els.gravitySlider.value, 1, 0, 2);
+      localStorage.setItem("scope-signal:physics-gravity", String(physicsGravity));
+      updatePhysicsGravity();
+      updatePhysicsUi();
+      markPhysicsChange(true);
+    });
+    els.hardnessSlider.addEventListener("input", () => {
+      physicsHardness = numberOr(els.hardnessSlider.value, 0.72, 0, 1);
+      localStorage.setItem("scope-signal:physics-hardness", String(physicsHardness));
+      updatePhysicsUi();
+    });
+    els.weightSlider.addEventListener("input", () => {
+      physicsWeight = numberOr(els.weightSlider.value, 1, 0.25, 3);
+      localStorage.setItem("scope-signal:physics-weight", String(physicsWeight));
+      updatePhysicsUi();
+    });
   }
 
   async function onBusStateMessage(event) {
@@ -392,6 +465,7 @@
       const before = stateFingerprint(state);
       const beforeBg = state.bg;
       const beforeStrokeCount = state.strokes.length;
+      const beforePhysics = fingerprintPhysicsState(state.physics);
       const merged = mergeStates(state, incoming);
       const after = stateFingerprint(merged);
       if (before === after) return;
@@ -399,6 +473,11 @@
       const remoteOrigin = incoming.origin && incoming.origin !== deviceId;
       const shouldRepublishMerge = remoteOrigin && after !== stateFingerprint(incoming);
       state = merged;
+      if (fingerprintPhysicsState(state.physics) !== beforePhysics) {
+        physicsGravity = state.physics.gravity;
+        els.gravitySlider.value = String(physicsGravity);
+        rebuildPhysicsWorldFromState();
+      }
       saveCachedState();
       applyVisualState(remoteOrigin);
       if (remoteOrigin && incoming.bg && incoming.bg !== beforeBg) {
@@ -439,12 +518,12 @@
       }
       if (message.type === "seen") {
         showSeenRipple();
-        exciteCompanion("seen");
+        kickPhysicsWorld(0.08);
         recordMemory("seen", state.bg, "them");
         updateAmbientUi();
       }
       if (message.type === "play") {
-        exciteCompanion("play");
+        kickPhysicsWorld(0.18);
         recordMemory("play", state.bg, "them");
         updateAmbientUi();
       }
@@ -500,7 +579,7 @@
 
   async function sendSeenPulse() {
     showSeenRipple();
-    exciteCompanion("seen");
+    kickPhysicsWorld(0.08);
     recordMemory("seen", state.bg, "you");
     if (!bus || connectedRelays <= 0) return false;
     const message = {
@@ -520,7 +599,7 @@
   }
 
   async function sendPlayPulse() {
-    exciteCompanion("play");
+    kickPhysicsWorld(0.18);
     recordMemory("play", state.bg, "you");
     if (!bus || connectedRelays <= 0) return false;
     const message = {
@@ -663,6 +742,64 @@
     markLocalChange(true);
   }
 
+  function onPhysicsPointerDown(event) {
+    if (mode !== "physics") return;
+    if (event.button !== undefined && event.button !== 0) return;
+    event.preventDefault();
+    physicsPointerId = event.pointerId;
+    els.physicsCanvas.setPointerCapture(event.pointerId);
+    const point = physicsPointFromEvent(event);
+    if (!point) return;
+    if (physicsTool === "hand") {
+      beginPhysicsDrag(point);
+      return;
+    }
+    physicsPreview = {
+      tool: physicsTool,
+      start: point,
+      current: point,
+      points: [point]
+    };
+    updatePhysicsUi();
+  }
+
+  function onPhysicsPointerMove(event) {
+    if (physicsPointerId !== event.pointerId) return;
+    event.preventDefault();
+    const point = physicsPointFromEvent(event);
+    if (!point) return;
+    if (physicsDrag) {
+      physicsDrag.target = point;
+      Matter.Body.setPosition(physicsDrag.handle, point);
+      Matter.Body.setVelocity(physicsDrag.handle, { x: 0, y: 0 });
+      physicsDrag.dirty = true;
+      schedulePhysicsPublish(false);
+      return;
+    }
+    if (physicsPreview) {
+      physicsPreview.current = point;
+      physicsPreview.points.push(point);
+      if (physicsPreview.points.length > 80) physicsPreview.points.shift();
+      return;
+    }
+  }
+
+  function onPhysicsPointerUp(event) {
+    if (physicsPointerId !== event.pointerId) return;
+    event.preventDefault();
+    const point = physicsPointFromEvent(event);
+    if (physicsDrag) {
+      finishPhysicsDrag(point);
+    } else if (physicsPreview) {
+      physicsPreview.current = point || physicsPreview.current;
+      commitPhysicsPreview();
+    }
+    try { els.physicsCanvas.releasePointerCapture(event.pointerId); } catch (_) {}
+    physicsPreview = null;
+    physicsPointerId = null;
+    updatePhysicsUi();
+  }
+
   function onPointerDown(event) {
     bumpTray();
     if (mode !== "draw") return;
@@ -718,7 +855,7 @@
       c: validHex(color) || "#ffffff",
       w: clampInt(width, 2, 22, 8),
       t: Date.now(),
-      m: motionInk ? 1 : 0,
+      m: 0,
       p: []
     };
   }
@@ -729,6 +866,410 @@
     saveCachedState();
     applyVisualState(false);
     schedulePublish(immediate);
+  }
+
+  function markPhysicsChange(immediate) {
+    state.physics = capturePhysicsSnapshot();
+    state.physics.updatedAt = Date.now();
+    state.physics.seq = (Number(state.physics.seq) || 0) + 1;
+    state.physics.origin = deviceId;
+    touchState();
+    saveCachedState();
+    applyVisualState(false);
+    schedulePublish(immediate);
+    physicsLastPublish = Date.now();
+  }
+
+  function schedulePhysicsPublish(immediate) {
+    if (immediate) {
+      if (physicsPublishTimer) clearTimeout(physicsPublishTimer);
+      physicsPublishTimer = 0;
+      markPhysicsChange(true);
+      return;
+    }
+    if (physicsPublishTimer) return;
+    physicsPublishTimer = window.setTimeout(() => {
+      physicsPublishTimer = 0;
+      markPhysicsChange(false);
+    }, 220);
+  }
+
+  function initPhysicsWorld() {
+    if (!window.Matter) {
+      if (els.physicsState) els.physicsState.textContent = "Physics library did not load.";
+      return;
+    }
+    physicsEngine = Matter.Engine.create({ enableSleeping: true });
+    physicsWorld = physicsEngine.world;
+    updatePhysicsGravity();
+    resizePhysicsWorld(els.surface.clientWidth || innerWidth, els.surface.clientHeight || innerHeight);
+    rebuildPhysicsWorldFromState();
+  }
+
+  function updatePhysicsGravity() {
+    if (!physicsEngine) return;
+    physicsEngine.gravity.x = 0;
+    physicsEngine.gravity.y = physicsGravity;
+    state.physics.gravity = physicsGravity;
+  }
+
+  function resizePhysicsWorld(width, height) {
+    if (!physicsWorld || !window.Matter) return;
+    if (physicsWalls.length) Matter.World.remove(physicsWorld, physicsWalls);
+    const w = Math.max(1, width);
+    const h = Math.max(1, height);
+    const pad = 80;
+    physicsWalls = [
+      Matter.Bodies.rectangle(w / 2, h + pad / 2, w + pad * 2, pad, { isStatic: true, label: "floor" }),
+      Matter.Bodies.rectangle(-pad / 2, h / 2, pad, h + pad * 2, { isStatic: true, label: "left-wall" }),
+      Matter.Bodies.rectangle(w + pad / 2, h / 2, pad, h + pad * 2, { isStatic: true, label: "right-wall" }),
+      Matter.Bodies.rectangle(w / 2, -pad / 2, w + pad * 2, pad, { isStatic: true, label: "ceiling" })
+    ];
+    physicsWalls.forEach((wall) => {
+      wall.plugin = { ...wall.plugin, signalWall: true };
+      wall.render.visible = false;
+    });
+    Matter.World.add(physicsWorld, physicsWalls);
+  }
+
+  function rebuildPhysicsWorldFromState() {
+    if (!physicsWorld || !window.Matter) return;
+    applyingRemotePhysics = true;
+    const currentBodies = Matter.Composite.allBodies(physicsWorld).filter((body) => body.plugin && body.plugin.signalBody);
+    const currentConstraints = Matter.Composite.allConstraints(physicsWorld).filter((constraint) => constraint.plugin && constraint.plugin.signalConstraint);
+    if (currentConstraints.length) Matter.World.remove(physicsWorld, currentConstraints);
+    if (currentBodies.length) Matter.World.remove(physicsWorld, currentBodies);
+    physicsBodiesById = new Map();
+    physicsConstraintsById = new Map();
+    updatePhysicsGravity();
+    state.physics.bodies.forEach((bodyState) => {
+      const body = createMatterBody(bodyState);
+      if (!body) return;
+      physicsBodiesById.set(bodyState.id, body);
+      Matter.World.add(physicsWorld, body);
+    });
+    state.physics.constraints.forEach((constraintState) => {
+      const constraint = createMatterConstraint(constraintState);
+      if (!constraint) return;
+      physicsConstraintsById.set(constraintState.id, constraint);
+      Matter.World.add(physicsWorld, constraint);
+    });
+    applyingRemotePhysics = false;
+    updatePhysicsUi();
+  }
+
+  function createMatterBody(bodyState) {
+    const rect = els.physicsCanvas.getBoundingClientRect();
+    const width = Math.max(1, rect.width);
+    const height = Math.max(1, rect.height);
+    const x = denormX(bodyState.x, width);
+    const y = denormY(bodyState.y, height);
+    const options = {
+      label: bodyState.label || bodyState.kind,
+      angle: bodyState.angle || 0,
+      density: Math.max(0.00005, Number(bodyState.density) || 0.001),
+      restitution: bodyState.restitution,
+      friction: bodyState.friction,
+      frictionAir: bodyState.frictionAir,
+      isStatic: bodyState.isStatic,
+      render: { fillStyle: bodyState.color }
+    };
+    let body = null;
+    if (bodyState.kind === "circle") {
+      body = Matter.Bodies.circle(x, y, Math.max(6, denormScale(bodyState.r, width, height)), options);
+    } else if (bodyState.kind === "blob" && bodyState.points.length >= 3) {
+      const vertices = bodyState.points.map((pt) => ({ x: denormX(pt[0], width), y: denormY(pt[1], height) }));
+      const hull = Matter.Vertices.hull(vertices);
+      body = Matter.Bodies.fromVertices(x, y, [hull], options, true);
+      if (!body) body = Matter.Bodies.rectangle(x, y, Math.max(10, denormX(bodyState.w, width)), Math.max(10, denormY(bodyState.h, height)), options);
+    } else {
+      body = Matter.Bodies.rectangle(x, y, Math.max(8, denormX(bodyState.w, width)), Math.max(8, denormY(bodyState.h, height)), options);
+    }
+    if (!body) return null;
+    body.plugin = { ...body.plugin, signalBody: structuredCloneSafe(bodyState), signalId: bodyState.id };
+    Matter.Body.setVelocity(body, { x: bodyState.vx || 0, y: bodyState.vy || 0 });
+    Matter.Body.setAngularVelocity(body, bodyState.av || 0);
+    return body;
+  }
+
+  function createMatterConstraint(constraintState) {
+    const bodyA = physicsBodiesById.get(constraintState.bodyA);
+    const bodyB = physicsBodiesById.get(constraintState.bodyB);
+    if (!bodyA || !bodyB) return null;
+    const rect = els.physicsCanvas.getBoundingClientRect();
+    const scale = Math.max(rect.width || 1, rect.height || 1) / 10000;
+    const constraint = Matter.Constraint.create({
+      bodyA,
+      bodyB,
+      pointA: { x: (constraintState.pointA[0] || 0) * scale, y: (constraintState.pointA[1] || 0) * scale },
+      pointB: { x: (constraintState.pointB[0] || 0) * scale, y: (constraintState.pointB[1] || 0) * scale },
+      length: constraintState.length * scale,
+      stiffness: constraintState.stiffness,
+      damping: constraintState.damping
+    });
+    constraint.plugin = { ...constraint.plugin, signalConstraint: structuredCloneSafe(constraintState), signalId: constraintState.id };
+    return constraint;
+  }
+
+  function capturePhysicsSnapshot() {
+    if (!physicsWorld || !window.Matter) return normalizePhysicsState(state.physics);
+    syncPhysicsBodiesFromEngine();
+    return normalizePhysicsState({
+      ...state.physics,
+      gravity: physicsGravity,
+      bodies: Array.from(physicsBodiesById.values()).map(serializePhysicsBody).filter(Boolean),
+      constraints: Array.from(physicsConstraintsById.values()).map(serializePhysicsConstraint).filter(Boolean)
+    });
+  }
+
+  function syncPhysicsBodiesFromEngine() {
+    if (!physicsWorld || applyingRemotePhysics) return;
+    const bodies = [];
+    physicsBodiesById.forEach((body) => {
+      const serialized = serializePhysicsBody(body);
+      if (serialized) bodies.push(serialized);
+    });
+    state.physics.bodies = bodies;
+  }
+
+  function serializePhysicsBody(body) {
+    const meta = body.plugin && body.plugin.signalBody;
+    if (!meta) return null;
+    const rect = els.physicsCanvas.getBoundingClientRect();
+    const width = Math.max(1, rect.width);
+    const height = Math.max(1, rect.height);
+    return normalizePhysicsBody({
+      ...meta,
+      x: normX(body.position.x, width),
+      y: normY(body.position.y, height),
+      angle: body.angle,
+      vx: roundNumber(body.velocity.x, 3),
+      vy: roundNumber(body.velocity.y, 3),
+      av: roundNumber(body.angularVelocity, 4)
+    });
+  }
+
+  function serializePhysicsConstraint(constraint) {
+    const meta = constraint.plugin && constraint.plugin.signalConstraint;
+    return meta ? normalizePhysicsConstraint(meta) : null;
+  }
+
+  function shouldPublishPhysicsSnapshot() {
+    if (!physicsWorld || mode !== "physics" || !physicsBodiesById.size) return false;
+    if (Date.now() - physicsLastPublish < 1200) return false;
+    let active = false;
+    physicsBodiesById.forEach((body) => {
+      if (active) return;
+      const v = Math.abs(body.velocity.x) + Math.abs(body.velocity.y) + Math.abs(body.angularVelocity * 8);
+      active = v > 0.35;
+    });
+    return active;
+  }
+
+  function physicsPointFromEvent(event) {
+    const rect = els.physicsCanvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    return {
+      x: clamp(event.clientX - rect.left, 0, rect.width),
+      y: clamp(event.clientY - rect.top, 0, rect.height)
+    };
+  }
+
+  function beginPhysicsDrag(point) {
+    if (!physicsWorld || !window.Matter) return;
+    const bodies = Matter.Query.point(Array.from(physicsBodiesById.values()), point);
+    const body = bodies[bodies.length - 1];
+    if (!body) return;
+    const handle = Matter.Bodies.circle(point.x, point.y, 8, { isStatic: true, collisionFilter: { mask: 0 } });
+    const constraint = Matter.Constraint.create({
+      bodyA: handle,
+      bodyB: body,
+      pointB: { x: point.x - body.position.x, y: point.y - body.position.y },
+      length: 0,
+      stiffness: clamp(0.18 + physicsHardness * 0.74, 0.18, 0.92),
+      damping: 0.08
+    });
+    physicsDrag = { body, handle, constraint, target: point, dirty: false };
+    Matter.World.add(physicsWorld, [handle, constraint]);
+    els.surface.classList.add("dragging");
+  }
+
+  function finishPhysicsDrag() {
+    if (physicsWorld && physicsDrag) Matter.World.remove(physicsWorld, [physicsDrag.constraint, physicsDrag.handle]);
+    const dirty = Boolean(physicsDrag && physicsDrag.dirty);
+    physicsDrag = null;
+    els.surface.classList.remove("dragging");
+    if (dirty) schedulePhysicsPublish(true);
+  }
+
+  function commitPhysicsPreview() {
+    if (!physicsPreview || !physicsWorld || !window.Matter) return;
+    const bodyState = physicsBodyFromPreview(physicsPreview);
+    if (!bodyState) return;
+    const body = createMatterBody(bodyState);
+    if (!body) return;
+    physicsBodiesById.set(bodyState.id, body);
+    Matter.World.add(physicsWorld, body);
+    state.physics.bodies.push(bodyState);
+    state.physics.bodies = state.physics.bodies.slice(-96);
+    schedulePhysicsPublish(true);
+  }
+
+  function physicsBodyFromPreview(preview) {
+    const rect = els.physicsCanvas.getBoundingClientRect();
+    const width = Math.max(1, rect.width);
+    const height = Math.max(1, rect.height);
+    const start = preview.start;
+    const current = preview.current || start;
+    const bounds = {
+      minX: Math.min(start.x, current.x),
+      maxX: Math.max(start.x, current.x),
+      minY: Math.min(start.y, current.y),
+      maxY: Math.max(start.y, current.y)
+    };
+    const material = PHYSICS_MATERIALS[physicsMaterial] || PHYSICS_MATERIALS.wood;
+    const base = {
+      id: eventId("body"),
+      kind: preview.tool,
+      material: physicsMaterial,
+      color: materialColor(physicsMaterial),
+      x: normX((bounds.minX + bounds.maxX) / 2, width),
+      y: normY((bounds.minY + bounds.maxY) / 2, height),
+      angle: 0,
+      density: roundNumber(0.001 * material.density * physicsWeight, 5),
+      restitution: roundNumber(clamp(material.restitution + (1 - physicsHardness) * 0.22, 0, 1), 3),
+      friction: material.friction,
+      frictionAir: material.frictionAir,
+      isStatic: false,
+      group: "",
+      label: material.label
+    };
+    if (preview.tool === "circle") {
+      const radius = Math.max(14, distance(start, current) || 30);
+      return normalizePhysicsBody({ ...base, kind: "circle", r: normScale(radius, width, height), w: normX(radius * 2, width), h: normY(radius * 2, height), points: [] });
+    }
+    if (preview.tool === "box") {
+      const w = Math.max(24, bounds.maxX - bounds.minX);
+      const h = Math.max(24, bounds.maxY - bounds.minY);
+      return normalizePhysicsBody({ ...base, kind: "box", w: normX(w, width), h: normY(h, height), r: 0, points: [] });
+    }
+    const points = simplifyPreviewPoints(preview.points, width, height);
+    if (points.length < 3) {
+      return normalizePhysicsBody({ ...base, kind: "circle", r: normScale(28, width, height), w: normX(56, width), h: normY(56, height), points: [] });
+    }
+    const xs = points.map((pt) => pt[0]);
+    const ys = points.map((pt) => pt[1]);
+    return normalizePhysicsBody({
+      ...base,
+      kind: "blob",
+      x: Math.round((Math.min(...xs) + Math.max(...xs)) / 2),
+      y: Math.round((Math.min(...ys) + Math.max(...ys)) / 2),
+      w: Math.max(1, Math.max(...xs) - Math.min(...xs)),
+      h: Math.max(1, Math.max(...ys) - Math.min(...ys)),
+      r: 0,
+      points
+    });
+  }
+
+  function simplifyPreviewPoints(points, width, height) {
+    const normalized = (points || []).map((point) => [normX(point.x, width), normY(point.y, height)]);
+    const step = Math.max(1, Math.ceil(normalized.length / 24));
+    return normalized.filter((_, index) => index % step === 0).slice(0, 28);
+  }
+
+  function spawnStickFigure() {
+    if (!physicsWorld || !window.Matter) return;
+    const rect = els.physicsCanvas.getBoundingClientRect();
+    const width = Math.max(1, rect.width);
+    const height = Math.max(1, rect.height);
+    const cx = width * (0.36 + Math.random() * 0.28);
+    const cy = height * 0.24;
+    const group = eventId("stick");
+    const parts = [
+      { key: "head", kind: "circle", x: cx, y: cy - 34, r: 16, w: 32, h: 32 },
+      { key: "torso", kind: "box", x: cx, y: cy, w: 18, h: 58 },
+      { key: "armL", kind: "box", x: cx - 30, y: cy - 4, w: 46, h: 10, angle: -0.45 },
+      { key: "armR", kind: "box", x: cx + 30, y: cy - 4, w: 46, h: 10, angle: 0.45 },
+      { key: "legL", kind: "box", x: cx - 15, y: cy + 45, w: 12, h: 54, angle: 0.28 },
+      { key: "legR", kind: "box", x: cx + 15, y: cy + 45, w: 12, h: 54, angle: -0.28 }
+    ];
+    const created = new Map();
+    parts.forEach((part) => {
+      const bodyState = normalizePhysicsBody({
+        id: group + "-" + part.key,
+        kind: part.kind,
+        material: "rubber",
+        color: part.key === "head" ? "#f8fafc" : "#c7ff46",
+        x: normX(part.x, width),
+        y: normY(part.y, height),
+        angle: part.angle || 0,
+        w: normX(part.w, width),
+        h: normY(part.h, height),
+        r: normScale(part.r || 8, width, height),
+        density: 0.0011,
+        restitution: 0.62,
+        friction: 0.8,
+        frictionAir: 0.02,
+        group,
+        label: "stick",
+        points: []
+      });
+      const body = createMatterBody(bodyState);
+      if (!body) return;
+      created.set(part.key, body);
+      physicsBodiesById.set(bodyState.id, body);
+      state.physics.bodies.push(bodyState);
+      Matter.World.add(physicsWorld, body);
+    });
+    [
+      ["head", "torso", 28],
+      ["armL", "torso", 24],
+      ["armR", "torso", 24],
+      ["legL", "torso", 36],
+      ["legR", "torso", 36]
+    ].forEach(([a, b, length]) => addPhysicsConstraint(group, created.get(a), created.get(b), length));
+    state.physics.bodies = state.physics.bodies.slice(-96);
+    state.physics.constraints = state.physics.constraints.slice(-128);
+    schedulePhysicsPublish(true);
+  }
+
+  function addPhysicsConstraint(group, bodyA, bodyB, length) {
+    if (!bodyA || !bodyB || !physicsWorld) return;
+    const rect = els.physicsCanvas.getBoundingClientRect();
+    const scale = 10000 / Math.max(rect.width || 1, rect.height || 1);
+    const constraintState = normalizePhysicsConstraint({
+      id: group + "-c-" + physicsConstraintsById.size,
+      bodyA: bodyA.plugin.signalId,
+      bodyB: bodyB.plugin.signalId,
+      length: length * scale,
+      stiffness: clamp(0.48 + physicsHardness * 0.36, 0.35, 0.9),
+      damping: 0.12,
+      pointA: [0, 0],
+      pointB: [0, 0]
+    });
+    const constraint = createMatterConstraint(constraintState);
+    if (!constraint) return;
+    physicsConstraintsById.set(constraintState.id, constraint);
+    state.physics.constraints.push(constraintState);
+    Matter.World.add(physicsWorld, constraint);
+  }
+
+  function resetPhysicsWorld() {
+    state.physics = defaultPhysicsState();
+    state.physics.gravity = physicsGravity;
+    rebuildPhysicsWorldFromState();
+    markPhysicsChange(true);
+  }
+
+  function kickPhysicsWorld(force) {
+    if (!physicsWorld || !physicsBodiesById.size) return;
+    physicsBodiesById.forEach((body) => {
+      Matter.Body.applyForce(body, body.position, {
+        x: (Math.random() - 0.5) * force,
+        y: -Math.random() * force
+      });
+    });
+    schedulePhysicsPublish(false);
   }
 
   function touchState() {
@@ -832,7 +1373,8 @@
       clearAt: Math.max(0, Number(input && input.clearAt) || 0),
       updatedAt: Math.max(0, Number(input && input.updatedAt) || 0),
       seq: Math.max(0, Number(input && input.seq) || 0),
-      origin: String((input && input.origin) || "")
+      origin: String((input && input.origin) || ""),
+      physics: normalizePhysicsState(input && input.physics)
     };
     const deleted = Array.isArray(input && input.deleted) ? input.deleted : [];
     out.deleted = deleted
@@ -863,6 +1405,136 @@
     };
   }
 
+  function defaultPhysicsState() {
+    return {
+      v: 1,
+      gravity: 1,
+      bodies: [],
+      constraints: [],
+      updatedAt: 0,
+      seq: 0,
+      origin: ""
+    };
+  }
+
+  function normalizePhysicsState(input) {
+    const out = defaultPhysicsState();
+    if (!input || typeof input !== "object") return out;
+    out.gravity = numberOr(input.gravity, 1, 0, 2);
+    out.updatedAt = Math.max(0, Number(input.updatedAt) || 0);
+    out.seq = Math.max(0, Number(input.seq) || 0);
+    out.origin = String(input.origin || "");
+    out.bodies = Array.isArray(input.bodies) ? input.bodies.map(normalizePhysicsBody).filter(Boolean).slice(-96) : [];
+    out.constraints = Array.isArray(input.constraints) ? input.constraints.map(normalizePhysicsConstraint).filter(Boolean).slice(-128) : [];
+    return out;
+  }
+
+  function normalizePhysicsBody(body) {
+    if (!body || typeof body.id !== "string") return null;
+    const material = validPhysicsMaterial(body.material);
+    const points = normalizePhysicsPoints(body.points);
+    return {
+      id: body.id.slice(0, 80),
+      kind: ["blob", "box", "circle", "stick", "wall"].includes(String(body.kind)) ? String(body.kind) : "blob",
+      material,
+      color: validHex(body.color) || materialColor(material),
+      x: clampInt(body.x, 0, 10000, 5000),
+      y: clampInt(body.y, 0, 10000, 5000),
+      angle: Number.isFinite(Number(body.angle)) ? Number(body.angle) : 0,
+      w: clampInt(body.w, 1, 20000, 1200),
+      h: clampInt(body.h, 1, 20000, 1200),
+      r: clampInt(body.r, 1, 10000, 400),
+      vx: Number.isFinite(Number(body.vx)) ? Number(body.vx) : 0,
+      vy: Number.isFinite(Number(body.vy)) ? Number(body.vy) : 0,
+      av: Number.isFinite(Number(body.av)) ? Number(body.av) : 0,
+      density: clamp(Number(body.density) || 0.001, 0.00005, 0.02),
+      restitution: clamp(Number(body.restitution) || 0.2, 0, 1),
+      friction: clamp(Number(body.friction) || 0.5, 0, 2),
+      frictionAir: clamp(Number(body.frictionAir) || 0.01, 0, 1),
+      isStatic: Boolean(body.isStatic),
+      group: String(body.group || ""),
+      label: String(body.label || "").slice(0, 48),
+      points
+    };
+  }
+
+  function normalizePhysicsConstraint(constraint) {
+    if (!constraint || typeof constraint.id !== "string") return null;
+    return {
+      id: constraint.id.slice(0, 80),
+      bodyA: String(constraint.bodyA || "").slice(0, 80),
+      bodyB: String(constraint.bodyB || "").slice(0, 80),
+      length: clamp(Number(constraint.length) || 0, 0, 10000),
+      stiffness: clamp(Number(constraint.stiffness) || 0.7, 0, 1),
+      damping: clamp(Number(constraint.damping) || 0.1, 0, 1),
+      pointA: normalizePhysicsAnchor(constraint.pointA),
+      pointB: normalizePhysicsAnchor(constraint.pointB)
+    };
+  }
+
+  function normalizePhysicsAnchor(anchor) {
+    if (!Array.isArray(anchor) || anchor.length < 2) return [0, 0];
+    return [clampInt(anchor[0], -5000, 5000, 0), clampInt(anchor[1], -5000, 5000, 0)];
+  }
+
+  function normalizePhysicsPoints(points) {
+    if (!Array.isArray(points)) return [];
+    const out = [];
+    points.forEach((pt) => {
+      if (!Array.isArray(pt) || pt.length < 2) return;
+      out.push([clampInt(pt[0], 0, 10000, 0), clampInt(pt[1], 0, 10000, 0)]);
+    });
+    return out.slice(-120);
+  }
+
+  function validPhysicsMaterial(value) {
+    return PHYSICS_MATERIALS[String(value || "").toLowerCase()] ? String(value).toLowerCase() : "wood";
+  }
+
+  function materialColor(name) {
+    const map = {
+      rubber: "#c7ff46",
+      wood: "#d4a373",
+      stone: "#9ca3af",
+      glass: "#89d3ff",
+      feather: "#f8fafc",
+      steel: "#dbe4ee"
+    };
+    return map[validPhysicsMaterial(name)] || "#d4a373";
+  }
+
+  function fingerprintPhysicsState(physics) {
+    const value = normalizePhysicsState(physics);
+    return JSON.stringify({
+      g: value.gravity,
+      b: value.bodies.map((body) => [
+        body.id,
+        body.kind,
+        body.material,
+        body.color,
+        body.x,
+        body.y,
+        body.angle,
+        body.w,
+        body.h,
+        body.r,
+        body.vx,
+        body.vy,
+        body.av,
+        body.isStatic ? 1 : 0,
+        body.points.length
+      ]),
+      c: value.constraints.map((constraint) => [
+        constraint.id,
+        constraint.bodyA,
+        constraint.bodyB,
+        constraint.length,
+        constraint.stiffness,
+        constraint.damping
+      ])
+    });
+  }
+
   function compactState(value) {
     return {
       v: 1,
@@ -872,7 +1544,8 @@
       clearAt: value.clearAt || 0,
       updatedAt: value.updatedAt || 0,
       seq: value.seq || 0,
-      origin: value.origin || ""
+      origin: value.origin || "",
+      physics: normalizePhysicsState(value.physics)
     };
   }
 
@@ -907,7 +1580,8 @@
       clearAt,
       updatedAt: winner.updatedAt || 0,
       seq: winner.seq || 0,
-      origin: winner.origin || ""
+      origin: winner.origin || "",
+      physics: normalizePhysicsState(winner.physics)
     };
     pruneState(merged);
     return merged;
@@ -957,10 +1631,11 @@
     setUiContrast(bg);
     renderLegend();
     renderInk();
+    renderPhysics();
     updateAmbientUi();
+    updatePhysicsUi();
     if (remote) {
       showPulse();
-      exciteCompanion("seen");
     }
   }
 
@@ -1081,82 +1756,136 @@
   function startVisualLoop() {
     if (animationFrame) cancelAnimationFrame(animationFrame);
     const tick = () => {
-      if (state.strokes.some((stroke) => stroke.m)) renderInk();
-      renderCompanion();
-      companionEnergy = Math.max(0.22, companionEnergy * 0.992);
+      const now = performance.now();
+      const delta = clamp(now - physicsLastFrame, 8, 34);
+      physicsLastFrame = now;
+      if (physicsEngine) {
+        Matter.Engine.update(physicsEngine, delta);
+        syncPhysicsBodiesFromEngine();
+        if (shouldPublishPhysicsSnapshot()) schedulePhysicsPublish(false);
+      }
+      renderInk();
+      renderPhysics();
       animationFrame = requestAnimationFrame(tick);
     };
     tick();
   }
 
-  function renderCompanion() {
-    if (!companionCtx) return;
-    const rect = els.companionCanvas.getBoundingClientRect();
+  function renderPhysics() {
+    if (!physicsCtx) return;
+    const rect = els.physicsCanvas.getBoundingClientRect();
     const w = rect.width;
     const h = rect.height;
     if (!w || !h) return;
-    const protocol = protocolForColor(state.bg);
-    const freshness = state.updatedAt ? clamp(1 - ((Date.now() - state.updatedAt) / (Math.max(1, Number(protocol.staleMins) || 240) * 60000)), 0, 1) : 0;
-    const t = performance.now() / 1000;
-    const base = hexToRgb(state.bg);
-    const size = Math.min(94, Math.max(54, Math.min(w, h) * 0.11)) * (0.88 + companionEnergy * 0.28);
-    const x = w * (0.78 + Math.sin(t / 7) * 0.035);
-    const y = h * (0.26 + Math.cos(t / 8.7) * 0.045);
-    const bounce = Math.sin(t * (2.4 + companionEnergy)) * (4 + companionEnergy * 8);
-    const blink = Math.sin(t * 1.7) > 0.965 ? 0.16 : 1;
+    physicsCtx.clearRect(0, 0, w, h);
+    physicsCtx.save();
+    physicsCtx.globalAlpha = shelfMode ? 0.62 : 0.9;
 
-    companionCtx.clearRect(0, 0, w, h);
-    companionCtx.save();
-    companionCtx.globalAlpha = shelfMode ? 0.32 : 0.48 + freshness * 0.25;
-    companionCtx.translate(x, y + bounce);
-    companionCtx.rotate(Math.sin(t / 4) * 0.08);
+    const bodies = physicsWorld ? Matter.Composite.allBodies(physicsWorld) : [];
+    const constraints = physicsWorld ? Matter.Composite.allConstraints(physicsWorld) : [];
+    constraints.forEach((constraint) => drawPhysicsConstraint(constraint));
+    bodies.forEach((body) => drawPhysicsBody(body));
+    if (physicsPreview) drawPhysicsPreview(physicsPreview);
+    if (physicsDrag) drawPhysicsDrag(physicsDrag);
 
-    const body = `rgba(${255 - base.r * 0.45},${255 - base.g * 0.35},${255 - base.b * 0.25},.92)`;
-    const accent = `rgba(${Math.max(40, base.r)},${Math.max(40, base.g)},${Math.max(40, base.b)},.88)`;
-    companionCtx.shadowColor = body;
-    companionCtx.shadowBlur = 24 + companionEnergy * 22;
-    companionCtx.fillStyle = body;
-    roundRect(companionCtx, -size * 0.52, -size * 0.36, size * 1.04, size * 0.72, size * 0.32);
-    companionCtx.fill();
-
-    companionCtx.shadowBlur = 0;
-    companionCtx.fillStyle = accent;
-    companionCtx.beginPath();
-    companionCtx.ellipse(-size * 0.28, -size * 0.34, size * 0.18, size * 0.13, -0.45, 0, Math.PI * 2);
-    companionCtx.ellipse(size * 0.30, -size * 0.34, size * 0.18, size * 0.13, 0.45, 0, Math.PI * 2);
-    companionCtx.fill();
-
-    companionCtx.fillStyle = "rgba(12,14,18,.86)";
-    companionCtx.beginPath();
-    companionCtx.ellipse(-size * 0.18, -size * 0.04, size * 0.055, size * 0.075 * blink, 0, 0, Math.PI * 2);
-    companionCtx.ellipse(size * 0.18, -size * 0.04, size * 0.055, size * 0.075 * blink, 0, 0, Math.PI * 2);
-    companionCtx.fill();
-
-    companionCtx.strokeStyle = "rgba(12,14,18,.62)";
-    companionCtx.lineWidth = Math.max(2, size * 0.035);
-    companionCtx.lineCap = "round";
-    companionCtx.beginPath();
-    const smile = companionMood === "play" ? size * 0.11 : companionMood === "seen" ? size * 0.06 : size * 0.035;
-    companionCtx.moveTo(-size * 0.12, size * 0.12);
-    companionCtx.quadraticCurveTo(0, size * (0.14 + companionEnergy * 0.06), size * 0.12, size * 0.12 + smile);
-    companionCtx.stroke();
-
-    companionCtx.strokeStyle = body;
-    companionCtx.globalAlpha *= 0.55;
-    for (let i = 0; i < 5; i += 1) {
-      const a = t * 1.2 + i * 1.256;
-      companionCtx.beginPath();
-      companionCtx.arc(Math.cos(a) * size * 0.78, Math.sin(a) * size * 0.52, size * (0.035 + i * 0.004), 0, Math.PI * 2);
-      companionCtx.stroke();
-    }
-
-    companionCtx.restore();
+    physicsCtx.restore();
   }
 
-  function exciteCompanion(reason) {
-    companionMood = reason === "play" ? "play" : reason === "seen" ? "seen" : "calm";
-    companionEnergy = Math.min(1.2, companionEnergy + (reason === "play" ? 0.58 : 0.34));
-    window.setTimeout(() => { companionMood = "calm"; }, 1800);
+  function drawPhysicsConstraint(constraint) {
+    if (!constraint || constraint.plugin && !constraint.plugin.signalConstraint) return;
+    if (!constraint.bodyA || !constraint.bodyB) return;
+    const a = constraintPoint(constraint.bodyA, constraint.pointA);
+    const b = constraintPoint(constraint.bodyB, constraint.pointB);
+    physicsCtx.save();
+    physicsCtx.strokeStyle = "rgba(255,255,255,.46)";
+    physicsCtx.lineWidth = 2;
+    physicsCtx.setLineDash([5, 7]);
+    physicsCtx.beginPath();
+    physicsCtx.moveTo(a.x, a.y);
+    physicsCtx.lineTo(b.x, b.y);
+    physicsCtx.stroke();
+    physicsCtx.restore();
+  }
+
+  function drawPhysicsBody(body) {
+    if (!body || body.plugin && body.plugin.signalWall) return;
+    const meta = body.plugin && body.plugin.signalBody;
+    if (!meta) return;
+    const color = meta.color || materialColor(meta.material);
+    physicsCtx.save();
+    physicsCtx.fillStyle = color;
+    physicsCtx.strokeStyle = mixWithWhite(color, 0.48);
+    physicsCtx.lineWidth = meta.kind === "stick" ? 2 : 2.5;
+    physicsCtx.shadowColor = color;
+    physicsCtx.shadowBlur = shelfMode ? 10 : 18;
+    physicsCtx.beginPath();
+    const vertices = body.vertices || [];
+    if (vertices.length) {
+      physicsCtx.moveTo(vertices[0].x, vertices[0].y);
+      for (let i = 1; i < vertices.length; i += 1) physicsCtx.lineTo(vertices[i].x, vertices[i].y);
+      physicsCtx.closePath();
+    } else {
+      physicsCtx.arc(body.position.x, body.position.y, 12, 0, Math.PI * 2);
+    }
+    physicsCtx.globalAlpha = meta.material === "glass" ? 0.54 : 0.82;
+    physicsCtx.fill();
+    physicsCtx.globalAlpha = 0.95;
+    physicsCtx.stroke();
+    physicsCtx.restore();
+  }
+
+  function drawPhysicsPreview(preview) {
+    if (!preview) return;
+    const material = materialColor(physicsMaterial);
+    physicsCtx.save();
+    physicsCtx.strokeStyle = mixWithWhite(material, 0.35);
+    physicsCtx.fillStyle = hexWithAlpha(material, 0.18);
+    physicsCtx.lineWidth = 2;
+    if (preview.tool === "circle") {
+      const radius = Math.max(10, distance(preview.start, preview.current));
+      physicsCtx.beginPath();
+      physicsCtx.arc(preview.start.x, preview.start.y, radius, 0, Math.PI * 2);
+      physicsCtx.fill();
+      physicsCtx.stroke();
+    } else if (preview.tool === "box") {
+      const x = Math.min(preview.start.x, preview.current.x);
+      const y = Math.min(preview.start.y, preview.current.y);
+      const w = Math.abs(preview.current.x - preview.start.x);
+      const h = Math.abs(preview.current.y - preview.start.y);
+      roundRect(physicsCtx, x, y, Math.max(16, w), Math.max(16, h), 6);
+      physicsCtx.fill();
+      physicsCtx.stroke();
+    } else {
+      const points = preview.points || [];
+      if (points.length) {
+        physicsCtx.beginPath();
+        physicsCtx.moveTo(points[0].x, points[0].y);
+        points.slice(1).forEach((point) => physicsCtx.lineTo(point.x, point.y));
+        physicsCtx.stroke();
+      }
+    }
+    physicsCtx.restore();
+  }
+
+  function drawPhysicsDrag(drag) {
+    if (!drag || !drag.body) return;
+    physicsCtx.save();
+    physicsCtx.strokeStyle = "rgba(255,255,255,.72)";
+    physicsCtx.lineWidth = 2;
+    physicsCtx.beginPath();
+    physicsCtx.moveTo(drag.body.position.x, drag.body.position.y);
+    physicsCtx.lineTo(drag.target.x, drag.target.y);
+    physicsCtx.stroke();
+    physicsCtx.fillStyle = "rgba(255,255,255,.85)";
+    physicsCtx.beginPath();
+    physicsCtx.arc(drag.target.x, drag.target.y, 6, 0, Math.PI * 2);
+    physicsCtx.fill();
+    physicsCtx.restore();
+  }
+
+  function constraintPoint(body, point) {
+    const local = point || { x: 0, y: 0 };
+    return { x: body.position.x + local.x, y: body.position.y + local.y };
   }
 
   function drawStroke(stroke, width, height) {
@@ -1223,18 +1952,19 @@
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
     els.canvas.width = Math.max(1, Math.round(rect.width * dpr));
     els.canvas.height = Math.max(1, Math.round(rect.height * dpr));
-    els.companionCanvas.width = Math.max(1, Math.round(rect.width * dpr));
-    els.companionCanvas.height = Math.max(1, Math.round(rect.height * dpr));
+    els.physicsCanvas.width = Math.max(1, Math.round(rect.width * dpr));
+    els.physicsCanvas.height = Math.max(1, Math.round(rect.height * dpr));
     els.canvas.style.width = rect.width + "px";
     els.canvas.style.height = rect.height + "px";
-    els.companionCanvas.style.width = rect.width + "px";
-    els.companionCanvas.style.height = rect.height + "px";
+    els.physicsCanvas.style.width = rect.width + "px";
+    els.physicsCanvas.style.height = rect.height + "px";
     ctx = els.canvas.getContext("2d", { alpha: true });
-    companionCtx = els.companionCanvas.getContext("2d", { alpha: true });
+    physicsCtx = els.physicsCanvas.getContext("2d", { alpha: true });
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    companionCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    physicsCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    resizePhysicsWorld(rect.width, rect.height);
     renderInk();
-    renderCompanion();
+    renderPhysics();
   }
 
   function openSettings() {
@@ -1278,18 +2008,66 @@
   }
 
   function setMode(nextMode) {
-    mode = nextMode === "draw" ? "draw" : "color";
+    mode = nextMode === "draw" ? "draw" : nextMode === "physics" ? "physics" : "color";
     localStorage.setItem("scope-signal:mode", mode);
     els.drawToggle.setAttribute("aria-pressed", mode === "draw" ? "true" : "false");
+    els.physicsToggle.setAttribute("aria-pressed", mode === "physics" ? "true" : "false");
     els.surface.classList.toggle("draw-mode", mode === "draw");
+    els.surface.classList.toggle("physics-mode", mode === "physics");
+    els.physicsPanel.classList.toggle("hidden", mode !== "physics");
+    setPhysicsTool(physicsTool, true);
+    updatePhysicsUi();
     bumpTray();
   }
 
-  function setMotionInk(on) {
-    motionInk = Boolean(on);
-    localStorage.setItem("scope-signal:motion", motionInk ? "on" : "off");
-    els.motionToggle.setAttribute("aria-pressed", motionInk ? "true" : "false");
+  function setPhysicsTool(tool, silent) {
+    const next = tool === "hand" || tool === "box" || tool === "circle" ? tool : "blob";
+    physicsTool = next;
+    localStorage.setItem("scope-signal:physics-tool", physicsTool);
+    els.handTool.setAttribute("aria-pressed", physicsTool === "hand" ? "true" : "false");
+    els.blobTool.setAttribute("aria-pressed", physicsTool === "blob" ? "true" : "false");
+    els.boxTool.setAttribute("aria-pressed", physicsTool === "box" ? "true" : "false");
+    els.circleTool.setAttribute("aria-pressed", physicsTool === "circle" ? "true" : "false");
+    els.surface.classList.toggle("tool-hand", physicsTool === "hand" && mode === "physics");
+    if (!silent) updatePhysicsUi();
     bumpTray();
+  }
+
+  function setPhysicsMaterial(material) {
+    physicsMaterial = validPhysicsMaterial(material);
+    localStorage.setItem("scope-signal:physics-material", physicsMaterial);
+    renderPhysicsMaterials();
+    updatePhysicsUi();
+    bumpTray();
+  }
+
+  function renderPhysicsMaterials() {
+    if (!els.physicsMaterials) return;
+    els.physicsMaterials.textContent = "";
+    Object.entries(PHYSICS_MATERIALS).forEach(([key, material]) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "physics-material" + (key === physicsMaterial ? " active" : "");
+      button.textContent = material.label;
+      button.style.setProperty("--material-color", materialColor(key));
+      button.setAttribute("aria-pressed", key === physicsMaterial ? "true" : "false");
+      button.addEventListener("click", () => setPhysicsMaterial(key));
+      els.physicsMaterials.appendChild(button);
+    });
+  }
+
+  function updatePhysicsUi() {
+    if (!els.physicsState) return;
+    const count = state.physics && state.physics.bodies ? state.physics.bodies.length : 0;
+    const material = PHYSICS_MATERIALS[physicsMaterial] || PHYSICS_MATERIALS.wood;
+    const verb = physicsTool === "hand" ? "Drag" : physicsTool === "box" ? "Box" : physicsTool === "circle" ? "Circle" : "Blob";
+    els.physicsState.textContent = count
+      ? verb + " · " + count + " bodies · " + material.label
+      : verb + " with mass, drag with a hand.";
+    if (els.physicsHostText) {
+      els.physicsHostText.textContent = physicsEngine ? "gravity " + physicsGravity.toFixed(2) : "loading";
+    }
+    renderPhysicsMaterials();
   }
 
   function setShelfMode(on) {
@@ -1674,10 +2452,65 @@
     return Math.min(max, Math.max(min, value));
   }
 
+  function numberOr(value, fallback, min, max) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return fallback;
+    return clamp(number, min, max);
+  }
+
   function clampInt(value, min, max, fallback) {
     const number = Math.round(Number(value));
     if (!Number.isFinite(number)) return fallback;
     return clamp(number, min, max);
+  }
+
+  function normX(value, width) {
+    return clampInt((value / Math.max(1, width)) * 10000, -20000, 20000, 0);
+  }
+
+  function normY(value, height) {
+    return clampInt((value / Math.max(1, height)) * 10000, -20000, 20000, 0);
+  }
+
+  function denormX(value, width) {
+    return (Number(value) / 10000) * Math.max(1, width);
+  }
+
+  function denormY(value, height) {
+    return (Number(value) / 10000) * Math.max(1, height);
+  }
+
+  function normScale(value, width, height) {
+    return clampInt((value / Math.max(1, Math.min(width, height))) * 10000, 1, 10000, 1);
+  }
+
+  function denormScale(value, width, height) {
+    return (Number(value) / 10000) * Math.max(1, Math.min(width, height));
+  }
+
+  function roundNumber(value, places) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return 0;
+    const factor = Math.pow(10, places || 0);
+    return Math.round(number * factor) / factor;
+  }
+
+  function distance(a, b) {
+    if (!a || !b) return 0;
+    const dx = a.x - b.x;
+    const dy = a.y - b.y;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  function mixWithWhite(color, amount) {
+    const rgb = hexToRgb(color);
+    const mix = (channel) => Math.round(channel + (255 - channel) * clamp(amount, 0, 1));
+    return "rgb(" + mix(rgb.r) + "," + mix(rgb.g) + "," + mix(rgb.b) + ")";
+  }
+
+  function hexWithAlpha(color, alpha) {
+    const rgb = hexToRgb(color);
+    return "rgba(" + rgb.r + "," + rgb.g + "," + rgb.b + "," + clamp(alpha, 0, 1) + ")";
   }
 
   function stateFingerprint(value) {
@@ -1685,7 +2518,8 @@
       bg: value.bg,
       clearAt: value.clearAt || 0,
       deleted: (value.deleted || []).map((item) => [item.id, item.t]),
-      strokes: (value.strokes || []).map((stroke) => [stroke.id, stroke.c, stroke.w, stroke.t, stroke.m || 0, stroke.p.length])
+      strokes: (value.strokes || []).map((stroke) => [stroke.id, stroke.c, stroke.w, stroke.t, stroke.m || 0, stroke.p.length]),
+      physics: fingerprintPhysicsState(value.physics)
     });
   }
 

@@ -1,4 +1,4 @@
-const CACHE = "scope-signal-v1";
+const CACHE = "scope-signal-v2";
 const ASSETS = [
   "./",
   "./index.html",
@@ -6,7 +6,9 @@ const ASSETS = [
   "./app.js",
   "./manifest.webmanifest",
   "./icon.svg",
-  "./vendor/mqtt.min.js"
+  "./vendor/mqtt.min.js",
+  "./vendor/matter.min.js",
+  "./vendor/matter.LICENSE.txt"
 ];
 
 self.addEventListener("install", (event) => {
